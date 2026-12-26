@@ -85,6 +85,35 @@ class CliRuntime032Test < Minitest::Test
     end
   end
 
+  def test_train_reload_and_fuse_from_local_jsonl
+    with_checkpoint do |dir, _|
+      adapters = File.join(dir, "adapters")
+      data = [{"text" => "word1 word2 word3"}, {"text" => "word4 word3 word2"}]
+      %w[train valid test].each do |name|
+        File.write(File.join(dir, "#{name}.jsonl"), data.map(&:to_json).join("\n") + "\n")
+      end
+      common = ["lora", "--model", dir, "--data", dir, "--adapter-path", adapters, "--batch-size", "2",
+                "--max-seq-length", "4", "--seed", "1"]
+      out, = capture_io do
+        CLI.run(common + ["--train", "--test", "--iters", "1", "--num-layers", "1", "--rank", "2"])
+      end
+      trained = JSON.parse(out.lines.last).fetch("test_loss")
+      assert trained.finite?
+      assert File.file?(File.join(adapters, "adapters.safetensors"))
+      assert File.file?(File.join(adapters, "adapter_config.json"))
+      reloaded, = capture_io { CLI.run(common + ["--test"]) }
+      assert_in_delta trained, JSON.parse(reloaded.lines.last).fetch("test_loss"), 1e-5
+      assert_raises(ArgumentError) { CLI.run(common + ["--train"]) }
+      fused = File.join(dir, "fused")
+      MlxLm.convert(dir, mlx_path: fused, adapter_path: adapters)
+      model, tokenizer = MlxLm.load(fused)
+      prompt = "word1 word2"
+      response = MlxLm.generate(model, tokenizer, prompt, max_tokens: 2)
+      assert_equal response, MlxLm.stream_generate(model, tokenizer, prompt, max_tokens: 2).map(&:text).join
+      assert_equal [response], MlxLm.batch_generate(model, tokenizer, [prompt], max_tokens: 2)
+    end
+  end
+
   class Sequencer
     attr_reader :layers, :calls
 

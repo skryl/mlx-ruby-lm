@@ -1,10 +1,11 @@
 # frozen_string_literal: true
 
 require "optparse"
+require_relative "cli/training"
 
 module MlxLm
   module CLI
-    COMMANDS = %w[generate chat server cache_prompt convert benchmark perplexity].freeze
+    COMMANDS = %w[generate chat server cache_prompt convert benchmark perplexity lora].freeze
     LOAD_OPTIONS = %i[adapter_path revision download].freeze
     KV_OPTIONS = %i[max_kv_size prefill_step_size kv_bits kv_group_size quantized_kv_start].freeze
     module_function
@@ -47,6 +48,8 @@ module MlxLm
           opts.on("--max-tokens N", Integer, "Maximum tokens to generate") { |v| args[:max_tokens] = v }
         end
         case command
+        when "lora"
+          training_options(opts, args)
         when "server"
           opts.on("--host HOST", "Server host") { |v| args[:host] = v }
           opts.on("--port PORT", Integer, "Server port") { |v| args[:port] = v }
@@ -98,6 +101,7 @@ module MlxLm
       when "generate" then run_generate(args)
       when "chat" then run_chat(args)
       when "server" then run_server(args)
+      when "lora" then run_lora(args)
       when "cache_prompt" then run_cache_prompt(args)
       when "convert"
         options = args.slice(*LOAD_OPTIONS, :mlx_path, :dtype, :quantize, :dequantize, :q_mode, :q_bits,

@@ -164,4 +164,10 @@ require_relative "mlx_lm/benchmark"
 require_relative "mlx_lm/convert_utils"
 
 module MlxLm
+  # Top-level entry points match the APIs exported by mlx_lm.__init__.
+  def self.load(...) = LoadUtils.load(...)
+  def self.convert(...) = ConvertUtils.convert(...)
+  def self.generate(...) = Generate.generate(...)
+  def self.stream_generate(...) = Generate.stream_generate(...)
+  def self.batch_generate(...) = Generate.batch_generate(...)
 end
