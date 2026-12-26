@@ -1,91 +1,48 @@
-# Evaluation and Conversion Utilities
+# Evaluation and conversion
 
-[Back to Documentation Index](index.md)
+[Documentation index](index.md)
 
-This page covers utility modules in:
+## Perplexity
 
-- `lib/mlx_lm/perplexity.rb`
-- `lib/mlx_lm/benchmark.rb`
-- `lib/mlx_lm/convert_utils.rb`
+```ruby
+require "mlx_lm"
 
-## `MlxLm::Perplexity`
+model, tokenizer = MlxLm.load("./model")
+tokens = tokenizer.encode(File.read("evaluation.txt"))
+p MlxLm::Perplexity.log_likelihood(model, tokens, batch_size: 256)
+p MlxLm::Perplexity.compute(model, tokens, batch_size: 256)
+```
 
-### `compute(model, tokens, batch_size: nil)`
+Use at least two token IDs. The first token provides context. `log_likelihood` sums the log probability of each subsequent token in float32. `compute` exponentiates the negative mean. Here `batch_size` sets the number of consecutive predictions to evaluate per forward pass. The cache carries context across chunks. Omitting the option scores the entire sequence at once.
 
-- Calls `log_likelihood`.
-- Computes `exp(-log_likelihood / (tokens.size - 1))`.
-- Returns a numeric perplexity value.
+```bash
+bundle exec mlx_lm perplexity --model ./model --prompt - --batch-size 256 < evaluation.txt
+```
 
-### `log_likelihood(model, tokens, batch_size: nil)`
+## Benchmarking
 
-- Accepts `Array` or `MLX::Core::Array`.
-- Converts input to int32 array if needed.
-- Runs one full forward pass on shape `[1, total_tokens]`.
-- Computes log-softmax over vocab at each position.
-- Sums `log P(token[i+1] | token[0..i])` across sequence.
+```ruby
+model, tokenizer, config = MlxLm.load("./model", return_config: true)
+p MlxLm::Benchmark.model_stats(model)
+p MlxLm::Benchmark.measure_generation(
+  model, prompt_tokens: 256, gen_tokens: 64, vocab_size: config.fetch("vocab_size")
+)
+```
 
-Caveat:
+Supply the actual vocabulary size. Multimodal checkpoints may keep it under `text_config`. The benchmark generates a random prompt, evaluates prefill, then measures cached greedy decoding. It forces device evaluation before taking timestamps. The result contains token counts, elapsed seconds and tokens per second for each stage. Model statistics include logical parameter count, storage bytes, bits per weight and layer count.
 
-- `batch_size:` exists in signature but is not used in the current implementation.
+```bash
+bundle exec mlx_lm benchmark --model ./model --prompt-tokens 256 --max-tokens 64
+```
 
-## `MlxLm::Benchmark`
+`MlxLm::MLXLM.new("./model", max_tokens: 128)` is a small wrapper for repeated evaluation. It exposes `model`, `tokenizer`, `tokenizer_name`, `generate` and `stream_generate`.
 
-### `measure_generation(model, prompt_tokens: 32, gen_tokens: 64, vocab_size: 32000)`
+## Convert weights
 
-Returns:
+```ruby
+MlxLm.convert("./model", mlx_path: "./model-bf16", dtype: "bfloat16")
+MlxLm.convert("./model", mlx_path: "./model-mixed", quantize: true,
+              q_group_size: 64, quant_predicate: "mixed_4_6")
+```
 
-- `:prompt_tokens`
-- `:prompt_time`
-- `:prompt_tps`
-- `:generation_tokens`
-- `:generation_time`
-- `:generation_tps`
-
-Behavior:
-
-- Builds a random int32 prompt.
-- Creates cache via `MlxLm::Cache.make_prompt_cache(model)`.
-- Measures prompt prefill and iterative decode throughput.
-- Uses greedy argmax token selection.
-
-### `model_stats(model)`
-
-Returns:
-
-- `:total_params` from `model.parameters`
-- `:num_layers` (`model.layers.length` when available, else `0`)
-
-## `MlxLm::ConvertUtils`
-
-### `convert_dtype(array, target_dtype)`
-
-Supports:
-
-- Direct `MLX::Core::Dtype`
-- Symbol/string names in map:
-  - `float32`
-  - `float16`
-  - `bfloat16`
-  - `int8`
-  - `int32`
-
-Raises `ArgumentError` for unknown dtype names.
-
-### `count_parameters(model)`
-
-- Flattens `model.parameters`.
-- Returns total element count as an integer.
-
-### `model_size_bytes(model)`
-
-- Flattens `model.parameters`.
-- Estimates bytes from dtype width mapping (`float32` => 4, `float16` => 2, etc.).
-- Falls back to `4` bytes per element for unknown dtypes.
-
-## Caveats
-
-- `Perplexity` currently runs the whole token sequence in one pass; there is no chunked evaluation path yet.
-- `Benchmark.measure_generation` is a throughput microbenchmark on synthetic random prompts and greedy decoding; it is not a quality benchmark.
-- `count_parameters` and `model_size_bytes` only account for model parameter tensors, not runtime cache memory or other process overhead.
-
-[Back to Documentation Index](index.md)
+Choose a fresh destination for every run. `MlxLm.convert` delegates to `ConvertUtils.convert`. It loads the checkpoint lazily and writes the converted weights, index, config and tokenizer. See [quantization](quantization.md) for packed formats and per-layer rules. See [adapter fusion](lora.md#remove-or-fuse-updates) to merge an existing adapter.

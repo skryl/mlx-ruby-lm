@@ -1,118 +1,68 @@
-# LoRA
+# Fine-tuning adapters
 
-[Back to Documentation Index](index.md)
+[Documentation index](index.md)
 
-This page documents the current LoRA surfaces in `lib/mlx_lm/tuner/lora.rb`.
+## Prepare a local dataset
 
-## Module and Defaults
+Create `train.jsonl`, optionally `valid.jsonl` and `test.jsonl`, in a directory such as `./data`. Use one JSON object per line and the same record format throughout a split. For prompt and completion pairs, a tiny training file might contain these records.
 
-- Module: `MlxLm::Tuner`
-- Default target keys (`DEFAULT_LORA_KEYS`):
-  - `self_attn.q_proj`
-  - `self_attn.k_proj`
-  - `self_attn.v_proj`
+```jsonl
+{"prompt":"A primary color is","completion":" blue."}
+{"prompt":"Two plus three is","completion":" five."}
+```
 
-## `LoRALinear`
+Plain `{"text":"…"}` and chat `{"messages":[{"role":"user","content":"…"},{"role":"assistant","content":"…"}]}` records are also accepted. Chat records use the checkpoint's template. `--mask-prompt` restricts the loss to the completion or final assistant response and requires a chat or completion dataset.
 
-Class: `MlxLm::Tuner::LoRALinear < MLX::NN::Module`
+## Train and evaluate
 
-Constructor path:
+```bash
+bundle exec mlx_lm lora --model ./model --data ./data --train --mask-prompt \
+  --adapter-path ./adapter --num-layers 2 --rank 8 --scale 16 --dropout 0.05 \
+  --batch-size 2 --iters 100 --learning-rate 0.0001 --grad-accumulation-steps 2 \
+  --steps-per-report 10 --steps-per-save 50 --seed 42
+```
+
+Use a new output directory. The command saves `adapters.safetensors`, numbered checkpoints and `adapter_config.json`. Validation runs when `valid.jsonl` contains records. With a test split, evaluate the saved adapter and generate a sample.
+
+```bash
+bundle exec mlx_lm lora --model ./model --data ./data --test --mask-prompt \
+  --adapter-path ./adapter --batch-size 2
+bundle exec mlx_lm generate --model ./model --adapter-path ./adapter --prompt "Two plus three is"
+```
+
+`--fine-tune-type` accepts `lora`, `dora` or `full`. LoRA supports dense, quantized and routed projections. DoRA supports linear and embedding layers. DoRA raises an error for routed experts. Full tuning unfreezes parameters on the selected layers. Use a floating-point model for that mode. `--grad-checkpoint` trades extra computation for lower activation memory.
+
+## Use the Ruby trainer
 
 ```ruby
-lora = MlxLm::Tuner::LoRALinear.from_base(
-  linear,
-  r: 8,
-  dropout: 0.0,
-  scale: 20.0
+require "mlx_lm"
+
+model, tokenizer = MlxLm.load("./model")
+train, valid, = MlxLm::Tuner.load_local_dataset("./data", tokenizer, mask_prompt: true)
+model.freeze
+params = {"rank" => 8, "scale" => 16.0, "keys" => ["self_attn.q_proj", "self_attn.v_proj"]}
+MlxLm::Tuner.apply_lora_layers(model, num_layers: 2, config: params)
+optimizer = MLX::Optimizers::Adam.new(learning_rate: 1e-4)
+args = MlxLm::Tuner::TrainingArgs.new(
+  iters: 100, batch_size: 2, grad_accumulation_steps: 2, grad_checkpoint: true,
+  adapter_file: "./my-adapter/adapters.safetensors"
 )
+MlxLm::Tuner.train(model, optimizer, train, val_dataset: valid, args: args, seed: 42)
+config = {"fine_tune_type" => "lora", "num_layers" => 2, "lora_parameters" => params}
+MlxLm::Config.save(config, "./my-adapter/adapter_config.json")
 ```
 
-Behavior:
+Freeze the base model before installing adapters. Omit `keys` to adapt all eligible projections in the selected final layers. Explicit paths can also select embeddings and output heads. `scale` is the multiplier applied to the adapter update. When using the trainer directly, store the adapter configuration alongside its weights as shown above.
 
-- Wraps a base linear layer and adds LoRA matrices:
-  - `lora_a`: random uniform `[input_dims, r]`
-  - `lora_b`: zero-initialized `[r, output_dims]`
-- Forward:
-  - `linear(x) + scale * (dropout(x) @ lora_a @ lora_b)`
-- `from_base` accepts both `MLX::NN::Linear` and `MLX::NN::QuantizedLinear`.
-- Because `lora_b` starts at zeros, initial output matches base output.
+`Tuner.create_dataset` accepts Ruby records. `Tuner.evaluate` returns the mean token loss. `Tuner.build_schedule` accepts `step_decay`, `exponential_decay`, `cosine_decay` or `linear_schedule` with an optional warmup. Pass the schedule to an MLX optimizer. A `TrainingCallback` can consume training and validation reports.
 
-### `LoRALinear#fuse`
+## Remove or fuse updates
 
-```ruby
-fused_linear = lora.fuse(dequantize: false)
+`MlxLm.load("./model", adapter_path: "./adapter")` validates adapter keys and tensor shapes. `MlxLm::Tuner.remove_lora_layers(model)` restores the underlying modules. `MlxLm::Tuner.fuse_adapters(model, dequantize: true)` merges the update into dense layers. Both operations modify the supplied model.
+
+To save the merged checkpoint, use `convert` with the adapter path and a new destination.
+
+```bash
+bundle exec mlx_lm convert --model ./model --adapter-path ./adapter \
+  --mlx-path ./fused --dequantize --dtype float16
 ```
-
-Behavior:
-
-- Returns a new `MLX::NN::Linear`.
-- Fuses with: `W' = W + scale * (lora_a @ lora_b)^T`.
-- Copies base bias when present.
-- If `dequantize: true` and base is quantized, it first dequantizes via `MlxLm::Quantize.linear_from_quantized`.
-
-## `LoRAEmbedding`
-
-Class: `MlxLm::Tuner::LoRAEmbedding < MLX::NN::Module`
-
-Constructor path:
-
-```ruby
-lora_embed = MlxLm::Tuner::LoRAEmbedding.from_base(
-  embedding,
-  r: 8,
-  dropout: 0.0,
-  scale: 20.0
-)
-```
-
-Behavior:
-
-- Adds LoRA matrices:
-  - `lora_a`: random uniform `[num_embeddings, r]`
-  - `lora_b`: zero-initialized `[r, dims]`
-- `call(x)`:
-  - base embedding lookup plus LoRA delta from `take(lora_a, x, 0) @ lora_b`
-- `as_linear(x)` is also implemented.
-
-### `LoRAEmbedding#fuse`
-
-```ruby
-fused_embedding = lora_embed.fuse(dequantize: false)
-```
-
-Behavior:
-
-- Returns a new `MLX::NN::Embedding` with fused weights.
-- If `dequantize: true` and base is quantized, it first dequantizes via `MlxLm::Quantize.embedding_from_quantized`.
-
-## `apply_lora_layers`
-
-```ruby
-MlxLm::Tuner.apply_lora_layers(model, num_layers: nil, config: {})
-```
-
-Config keys (string or symbol):
-
-- `rank` (default `8`)
-- `scale` (default `20.0`)
-- `dropout` (default `0.0`)
-- `keys` (default `DEFAULT_LORA_KEYS`)
-
-Behavior:
-
-- Requires `model.layers`.
-- Targets `layers.last(num_layers)` (all layers if `num_layers` is nil).
-- Recursively walks each target layer via `mod.state`.
-- Replaces matching `MLX::NN::Linear` with `LoRALinear`.
-- Replaces matching `MLX::NN::Embedding` with `LoRAEmbedding`.
-- Key match rule is permissive: `full_key.end_with?(k) || full_key.include?(k)`.
-- Mutates model layers in place.
-
-## Caveats
-
-- `apply_lora_layers` only checks `MLX::NN::Linear` and `MLX::NN::Embedding`; quantized linear/embedding layers are not matched by this helper.
-- Key matching uses substring inclusion (`include?`), so broad key strings can match more modules than intended.
-- `fuse` returns dense (`Linear`/`Embedding`) modules, not quantized modules.
-- When the wrapped base layer is quantized, `fuse(dequantize: true)` is the safe path before adding LoRA deltas to weights.
-
-[Back to Documentation Index](index.md)

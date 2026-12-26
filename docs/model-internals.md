@@ -1,151 +1,48 @@
-# Model Internals (Advanced, Non-Stable)
+# Model internals
 
-[Back to Documentation Index](index.md)
+[Documentation index](index.md)
 
-`MlxLm::Models` internals documented here are advanced implementation surfaces. They are not guaranteed stable across releases and may change without compatibility guarantees.
+These interfaces help with model development. Prefer the [public Ruby API](ruby-apis.md) for application code.
 
-## RoPE Internals
-
-Source: `lib/mlx_lm/models/rope_utils.rb`
-
-### Implementations
-
-- `MlxLm::Models::SuScaledRoPE`
-- `MlxLm::Models::Llama3RoPE`
-- `MlxLm::Models::YarnRoPE`
-
-### Factory
+## Load an architecture
 
 ```ruby
-MlxLm::Models.initialize_rope(
-  dims,
-  base,
-  traditional,
-  scaling_config = nil,
-  max_position_embeddings: nil
-)
+require "mlx_lm"
+
+config = MlxLm::Config.load("./model")
+model_class, args_class = MlxLm::Models.get_classes(config)
+args = args_class.from_dict(config)
+model = model_class.new(args)
+p model.layers.length
 ```
 
-Dispatch behavior:
+This creates untrained weights. `MlxLm.load` additionally reads the checkpoint, handles model-specific `sanitize` transformations, installs quantized projections as needed and validates keys and shapes. To add an architecture, define an argument class derived from `BaseModelArgs`, implement the MLX module and call `Models.register` from the model file. Load that file from `lib/mlx_lm.rb`.
 
-- `"default"` / `"linear"` -> `MLX::NN::RoPE`
-- `"llama3"` -> `Llama3RoPE`
-- `"yarn"`, `"deepseek_yarn"`, `"telechat3-yarn"` -> `YarnRoPE`
-- `"longrope"` -> `SuScaledRoPE`
-- `"mrope"` -> currently returns `MLX::NN::RoPE` after validating `mrope_section.length == 3`
-- unknown type -> `ArgumentError`
+A decoder accepts integer tokens shaped `[batch, sequence]`, usually with an optional `cache:`, and returns logits shaped `[batch, sequence, vocabulary]`. Model-specific `make_cache` methods can combine attention, convolution and recurrent states. Keep the layer list consistent with the cache layout and the original checkpoint indices.
 
-Compatibility alias module:
+## Attention and positions
 
-- `MlxLm::Models::RoPEUtils` re-exports these classes and forwards `initialize_rope`.
+- `Models.create_attention_mask(hidden, cache, window_size:, return_array:)` consults the representative layer cache, including offsets and padding. A plain causal mask can use the string `"causal"` or an explicit array. Choose the appropriate layer when attention patterns alternate.
+- `Models.scaled_dot_product_attention` dispatches dense or quantized attention according to the supplied cache. In grouped-query attention the number of query heads must be a multiple of the KV head count. Quantized attention rejects attention sinks.
+- `Models.initialize_rope` resolves the checkpoint's scaling configuration. `Models.apply_yarn_mscale` adjusts the attention scale. `YarnRoPE#call` accepts `offset:`, `scale:` and `inverse:`.
+- `Models::PipelineMixin#pipeline(group, split: nil)` selects the layers assigned to each rank and preserves parameter indices. Rank zero owns the final stages. A custom split must cover every layer with a positive count per rank. Only models implementing the appropriate sharding and communication hooks support distributed execution.
 
-Caveat:
+## Experts and recurrent state
 
-- `SuScaledRoPE` initializer accepts `short_factor`/`short_mscale`, but the current implementation computes `_freqs`/`_scale` from long-scaling inputs.
+`Models::SwitchLayers` uses indexed matrix products for stacked expert parameters. `SwitchGLU` accepts a custom activation, including `Activations::SwigluOAI`. Routed checkpoints can require stacked weights, per-expert quantization metadata or architecture-specific expert names.
 
-## SSM Internals
+`Models::GatedDelta.gated_delta_update` supports lower-bounded decay and optional negative eigenvalues. Its native path handles unmasked inputs. A masked update uses MLX operations to preserve state at padded positions. `Models::SSM.ssm_attn` supports chunked sequences, masks and lengths. A one-token update with existing state can use the Metal kernel on a compatible device. The same recurrence is implemented with portable MLX operations.
 
-Source: `lib/mlx_lm/models/ssm.rb`
+The shared helpers in `models/shared` cover convolution, FP8 expansion, latent attention, expert selection and model-specific decoder components. `MlxLm::Kernels` implements the MLX LM routing, residual normalization and query/key operations with MLX arrays.
 
-Module: `MlxLm::Models::SSM`
+## Verify a change
 
-Key functions:
+Use a small configuration that exercises the model's actual attention and feed-forward paths. `test/model_parity_helpers.rb` creates a seeded Python checkpoint, loads it strictly in Ruby and compares logits for an entire sequence, cached prefill and one-token decode. Separate tests cover checkpoint transformations and specialized caches. Avoid treating registration or output shape alone as evidence of numerical parity.
 
-- `compute_dt(dt, dt_bias, time_step_limit = [0.001, 100.0])`
-- `segsum(x, mask: nil)`
-- `ssm_attn(...)`
-- `ssm_update(...)`
-- `ssm_update_kernel(...)`
+```bash
+bundle exec rake parity:inventory_check
+bundle exec rake test:parity
+bundle exec rake onnx:report
+```
 
-Current status:
-
-- `ssm_attn` is the baseline explicit recurrence implementation.
-- `ssm_update` usually dispatches to `ssm_attn`; kernel path is only considered for specific single-step GPU/Metal conditions.
-- `ssm_update_kernel` currently raises `NotImplementedError`.
-- `lengths:` path in `ssm_attn` is not implemented and raises `NotImplementedError`.
-
-## Gated Delta Internals
-
-Source: `lib/mlx_lm/models/gated_delta.rb`
-
-Module: `MlxLm::Models::GatedDelta`
-
-Key functions:
-
-- `compute_g(a_log, a, dt_bias)`
-- `gated_delta_ops(q, k, v, g, beta, state = nil, mask = nil)`
-- `gated_delta_update(q, k, v, a, b, a_log, dt_bias, state = nil, mask = nil, use_kernel: true)`
-
-Current status:
-
-- `gated_delta_kernel` currently delegates to `gated_delta_ops` (no specialized Metal kernel implementation yet).
-- `gated_delta_update` checks Metal/GPU availability and only then considers kernel path.
-- Masked positions keep prior state for masked entries.
-
-## Switch Layers Internals
-
-Source: `lib/mlx_lm/models/switch_layers.rb`
-
-Module: `MlxLm::Models::SwitchLayers`
-
-Primary helpers and layers:
-
-- `gather_sort(x, indices)` / `scatter_unsort(x, inv_order, shape = nil)`
-- `SwitchLinear`
-- `QuantizedSwitchLinear`
-- `SwitchGLU`
-- `SwitchMLP`
-
-Key details:
-
-- `SwitchLinear#to_quantized(...)` returns `QuantizedSwitchLinear`.
-- `quantize_input: true` is explicitly unsupported and raises `ArgumentError`.
-- `SwitchGLU`/`SwitchMLP` use a sorted fast path when `indices.size >= 64`.
-
-## MLA Internals
-
-Source: `lib/mlx_lm/models/mla.rb`
-
-Module: `MlxLm::Models::MLA`
-
-Classes:
-
-- `MultiLinear`
-- `QuantizedMultiLinear`
-
-Key details:
-
-- `MultiLinear#to_quantized(...)` returns `QuantizedMultiLinear`.
-- `quantize_input: true` is explicitly unsupported and raises `ArgumentError`.
-- Quantized path uses `MLX::Core.quantized_matmul`.
-
-## Pipeline Partitioning Internals
-
-Source: `lib/mlx_lm/models/pipeline.rb`
-
-Mixin: `MlxLm::Models::PipelineMixin`
-
-Fields:
-
-- `pipeline_rank`
-- `pipeline_size`
-- `start_idx`
-- `end_idx`
-
-Methods:
-
-- `pipeline_layers`
-- `pipeline(group)`
-
-Behavior:
-
-- Splits layers in reverse rank order: rank `0` receives the last layer block.
-- Mutates `self.layers` in place.
-- Replaces non-local prefix with `nil` to preserve layer numbering for checkpoint compatibility.
-
-## Caveats
-
-- These modules are implementation internals and should be treated as non-stable APIs.
-- Several code paths are intentionally partial right now (`SSM` kernel path, `SSM` length-aware path, `GatedDelta` kernel specialization, constrained `mrope` handling).
-
-[Back to Documentation Index](index.md)
+The inventory compares architecture filenames and aliases with the pinned Python submodule. Regenerate it using `bundle exec rake parity:inventory` after an intentional registry change. The ONNX report command builds tiny graphs in isolated CPU processes. `bundle exec rake "onnx:report[all]"` additionally runs all CPU tests and checks full export for every registered architecture. Compatibility reports describe graph operators for the fixture shapes. They cannot establish equivalence for every checkpoint or sequence length.
