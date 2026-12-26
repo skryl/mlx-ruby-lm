@@ -38,7 +38,7 @@ module MlxLm
           @n_kv_heads = args.num_key_value_heads
           @head_dim = args.head_dim
           @scale = @head_dim**(-0.5)
-          @use_rope = !!use_rope
+          @use_rope = use_rope && use_rope != 0
           @use_qk_norm = !!args.use_qk_norm
           @rms_norm_eps = args.rms_norm_eps
 
@@ -133,22 +133,13 @@ module MlxLm
         def call(inputs, cache: nil)
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
-          mask = _create_attention_mask(h, layer_cache[0])
+          mask = Models.create_attention_mask(h, layer_cache[0])
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])
           end
 
           norm.call(h)
-        end
-
-        private
-
-        def _create_attention_mask(h, cache)
-          return cache.make_mask(h.shape[1]) if cache && cache.respond_to?(:make_mask)
-          return nil if h.shape[1] == 1
-
-          "causal"
         end
       end
 

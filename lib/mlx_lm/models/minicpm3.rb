@@ -177,22 +177,13 @@ module MlxLm
         def call(inputs, mask: nil, cache: nil)
           h = embed_tokens.call(inputs) * @args.scale_emb
           layer_cache = cache || [nil] * layers.length
-          local_mask = mask || _create_attention_mask(h, layer_cache[0])
+          local_mask = mask || Models.create_attention_mask(h, layer_cache[0])
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: local_mask, cache: layer_cache[i])
           end
 
           norm.call(h)
-        end
-
-        private
-
-        def _create_attention_mask(hidden, cache)
-          return cache.make_mask(hidden.shape[1]) if cache && cache.respond_to?(:make_mask)
-          return nil if hidden.shape[1] == 1
-
-          "causal"
         end
       end
 

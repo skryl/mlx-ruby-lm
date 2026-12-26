@@ -168,7 +168,7 @@ module MlxLm
 
           indices = mx.argpartition(logits * -1.0, @top_k - 1, -1)
           take_ids = mx.array((0...@top_k).to_a, dtype: mx.int32)
-          indices = mx.take(indices, take_ids, -1)
+          indices = mx.stop_gradient(mx.take(indices, take_ids, -1))
           scores = mx.take_along_axis(logits, indices, -1)
           scores = mx.sigmoid(scores.astype(mx.float32)).astype(x.dtype)
 

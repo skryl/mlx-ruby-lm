@@ -91,7 +91,7 @@ module MlxLm
         k = [[top_k.to_i, 1].max, scores.shape[-1]].min
         inds = mx.argpartition(scores * -1.0, k - 1, -1)
         take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-        inds = mx.take(inds, take_ids, -1)
+        inds = mx.stop_gradient(mx.take(inds, take_ids, -1))
 
         selected_scores = mx.take_along_axis(orig_scores, inds, -1)
         if k > 1 && norm_topk_prob

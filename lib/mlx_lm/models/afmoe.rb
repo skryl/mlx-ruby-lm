@@ -215,7 +215,7 @@ module MlxLm
           k = [@num_experts_per_tok.to_i, selection_scores.shape[-1]].min
           inds = mx.argpartition(selection_scores * -1.0, k - 1, -1)
           take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
+          inds = mx.stop_gradient(mx.take(inds, take_ids, -1))
 
           selected_scores = mx.take_along_axis(scores, inds, -1)
           if @route_norm && k > 1
