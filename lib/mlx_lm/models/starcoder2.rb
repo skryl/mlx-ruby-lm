@@ -1,3 +1,5 @@
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module Starcoder2
@@ -11,6 +13,8 @@ module MlxLm
         field :vocab_size, default: 49152
         field :norm_epsilon, default: 1e-5
         field :rope_theta, default: 100000.0
+        field :max_position_embeddings, default: 4096
+        field :rope_scaling, default: nil
         field :rope_traditional, default: false
         field :tie_word_embeddings, default: true
         field :head_dim, default: nil
@@ -37,15 +41,13 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: true)
           self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: true)
 
-          self.rope = MLX::NN::RoPE.new(
-            @head_dim,
-            traditional: args.rope_traditional,
-            base: args.rope_theta
+          self.rope = Models.initialize_rope(
+            @head_dim, args.rope_theta, args.rope_traditional,
+            args.rope_scaling, max_position_embeddings: args.max_position_embeddings
           )
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
           queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
@@ -61,7 +63,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -114,8 +116,7 @@ module MlxLm
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])
@@ -128,6 +129,7 @@ module MlxLm
       class Model < MLX::NN::Module
         def initialize(args)
           super()
+          self.model_type = args.model_type
           @args = args
           self.model = Starcoder2Model.new(args)
           unless args.tie_word_embeddings

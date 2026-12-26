@@ -3,6 +3,7 @@
 require "json"
 require "open3"
 require "tmpdir"
+require_relative "../model_coverage"
 
 module OnnxExportTestHelper
   EXPLICIT_TINY_CONFIGS = {
@@ -200,6 +201,11 @@ module OnnxExportTestHelper
   }.freeze
 
   MODEL_TINY_CONFIG_OVERRIDES = {
+    "phixtral" => {"model_dim" => 64, "num_vocab" => 128},
+    "openelm" => {
+      "model_dim" => 64, "num_transformer_layers" => 2,
+      "num_query_heads" => [2], "num_kv_heads" => [1],
+    },
     "dots1" => {
       "first_k_dense_replace" => 1,
       "moe_intermediate_size" => 48,
@@ -679,7 +685,25 @@ module OnnxExportTestHelper
     },
   }.freeze
 
+  # Keep the checkpoint parity tests and ONNX probes on the same small model
+  # shapes. Legacy models retain their original ONNX fixture where available.
+  MAIN_CONFIGS = ModelCoverage::ADDITIONS.to_h do |name|
+    path = File.expand_path("../fixtures/main_models/#{name}.json", __dir__)
+    [name, JSON.parse(File.read(path))]
+  end.freeze
+  GENERATED_CONFIGS = %w[expanded_architectures transformers_032].each_with_object({}) do |name, configs|
+    path = File.expand_path("../fixtures/#{name}.json", __dir__)
+    configs.merge!(JSON.parse(File.read(path)))
+  end.except("llama", "qwen2", "qwen3").merge(MAIN_CONFIGS).freeze
+
+  HYBRID_CONFIGS = %w[qwen_hybrid decoder_updates mixture_updates attention_updates latent_updates routing_updates projection_updates hybrid_updates legacy_updates].each_with_object({}) do |name, configs|
+    configs.merge!(JSON.parse(File.read(File.expand_path("../fixtures/#{name}.json", __dir__))))
+  end.freeze
+
   def tiny_config_for(model_type)
+    return HYBRID_CONFIGS.fetch(model_type) if HYBRID_CONFIGS.key?(model_type)
+    return GENERATED_CONFIGS.fetch(model_type) if GENERATED_CONFIGS.key?(model_type)
+
     explicit = EXPLICIT_TINY_CONFIGS[model_type]
     return explicit if explicit
 
@@ -693,26 +717,14 @@ module OnnxExportTestHelper
     require "tmpdir"
 
     $LOAD_PATH.unshift File.expand_path("lib", __dir__)
-    $LOAD_PATH.unshift File.expand_path("mlx-ruby/lib", __dir__)
-    require "mlx"
-    require "mlx_lm"
+    require File.expand_path("test/onnx/model_probe", __dir__)
 
     config = JSON.parse(ARGV[0])
     model_type = config["model_type"]
     result = { "model_type" => model_type }
 
     begin
-      mx = MLX::Core
-      mx.set_default_device(mx.cpu)
-      model_class, args_class = MlxLm::Models.get_classes(config)
-      args = args_class.from_dict(config)
-      model = model_class.new(args)
-
-      params = MLX::Utils.tree_flatten(model.parameters).map { |_, v| v }
-      mx.eval(*params) unless params.empty?
-
-      input = mx.array([[1, 2, 3]], dtype: mx.int32)
-      fun = ->(x) { model.call(x) }
+      fun, input = OnnxModelProbe.prepare(config)
 
       # Run compatibility report first (does not require full lowering)
       begin
@@ -764,8 +776,16 @@ module OnnxExportTestHelper
     puts JSON.generate(result)
   RUBY
 
+  # The child already computes both export and compatibility, so reuse the
+  # same isolated result across the two assertions in a test run.
+  EXPORT_RESULTS = {}
+
   def run_model_in_subprocess(model_type)
     config_json = JSON.generate(tiny_config_for(model_type))
+    EXPORT_RESULTS[config_json] ||= probe_model_in_subprocess(model_type, config_json)
+  end
+
+  def probe_model_in_subprocess(model_type, config_json)
     project_root = File.expand_path("../..", __dir__)
     timeout_seconds = Integer(ENV.fetch("ONNX_EXPORT_SUBPROCESS_TIMEOUT", "180"))
 
@@ -868,7 +888,7 @@ module OnnxExportTestHelper
 
     case result["export"]
     when "success"
-      assert true, "#{model_type}: ONNX export succeeded (#{result['onnx_size']} bytes)"
+      assert_operator result["onnx_size"], :>, 0, "#{model_type}: empty ONNX export"
       report = result["compat_report"]
       if report
         onnx_log_line("\n  [ONNX] #{model_type}: PASS — #{report['supported_nodes']}/#{report['total_nodes']} nodes, #{result['onnx_size']} bytes")
@@ -890,14 +910,13 @@ module OnnxExportTestHelper
         msg += "\n  Compat report (pre-crash): #{report['supported_nodes']}/#{report['total_nodes']} nodes"
         msg += "\n  Missing ops: #{unsupported.empty? ? 'none' : unsupported.join(', ')}"
       end
-      msg += "\n  (MoE models crash because tolist forces data-dependent control flow during tracing)"
       flunk(msg)
     when "process_error"
       flunk("#{model_type}: ONNX export process failed (exit #{result['exit_code']}): #{result['stderr']}")
     when "parse_error"
       flunk("#{model_type}: ONNX export subprocess parse error: stdout=#{result['stdout']}, stderr=#{result['stderr']}")
     when "timeout"
-      skip "#{model_type}: ONNX export subprocess timed out after #{result['timeout_seconds']}s"
+      flunk "#{model_type}: ONNX export subprocess timed out after #{result['timeout_seconds']}s"
     else
       flunk("#{model_type}: unexpected result — #{result.inspect}")
     end
@@ -905,6 +924,13 @@ module OnnxExportTestHelper
 
   def assert_onnx_compat_report(model_type)
     result = run_model_in_subprocess(model_type)
+
+    if onnx_full_export_enabled?
+      assert_equal "success", result["export"], "#{model_type}: #{result['export_error'] || result['fatal'] || result['stderr']}"
+      assert_nil result["compat_error"], "#{model_type}: #{result['compat_error']}"
+      assert_kind_of Hash, result["compat_report"], "#{model_type}: missing compatibility report"
+      assert_equal 0, result["compat_report"]["unsupported_nodes"], "#{model_type}: unsupported operators"
+    end
 
     if result["export"] == "timeout"
       skip "#{model_type}: ONNX compat subprocess timed out after #{result['timeout_seconds']}s"

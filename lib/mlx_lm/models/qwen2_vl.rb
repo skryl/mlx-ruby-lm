@@ -1,3 +1,7 @@
+# frozen_string_literal: true
+
+require_relative "qwen2"
+
 module MlxLm
   module Models
     module Qwen2VL
@@ -22,15 +26,21 @@ module MlxLm
         end
 
         def call(inputs, cache: nil, input_embeddings: nil)
-          language_model.call(inputs, cache: cache)
+          language_model.call(inputs, cache: cache, input_embeddings: input_embeddings)
         end
 
         def sanitize(weights)
           sanitized = {}
+          nested = weights.keys.any? { |key| key.start_with?("model.language_model.") }
           weights.each do |key, value|
             next if key == "visual" || key.start_with?("visual.")
             next if key == "vision_tower" || key.start_with?("vision_tower.")
 
+            if nested && key.start_with?("model.")
+              next unless key.start_with?("model.language_model.")
+
+              key = "model." + key.delete_prefix("model.language_model.")
+            end
             mapped_key = key.start_with?("language_model.") ? key : "language_model.#{key}"
             sanitized[mapped_key] = value
           end
@@ -38,7 +48,7 @@ module MlxLm
         end
 
         def layers
-          language_model.model.layers
+          language_model.layers
         end
       end
 

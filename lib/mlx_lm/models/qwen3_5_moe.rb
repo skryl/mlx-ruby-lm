@@ -1,3 +1,7 @@
+# frozen_string_literal: true
+
+require_relative "qwen3_5"
+
 module MlxLm
   module Models
     module Qwen35Moe
@@ -8,43 +12,26 @@ module MlxLm
       class Model < Qwen35::Model
         def sanitize(weights)
           remapped = remap_language_model_weights(weights)
-          rewrite_moe_expert_weights(remapped)
+          language_model.args.num_hidden_layers.times do |i|
+            prefix = "language_model.model.layers.#{i}.mlp"
+            gate_up = take_expert(remapped, "#{prefix}.experts.gate_up_proj")
+            next unless gate_up
+
+            down_proj = take_expert(remapped, "#{prefix}.experts.down_proj")
+            raise KeyError, "missing #{prefix}.experts.down_proj" unless down_proj
+
+            gate_proj, up_proj = MLX::Core.split(gate_up, 2, -2)
+            remapped["#{prefix}.switch_mlp.gate_proj.weight"] = gate_proj
+            remapped["#{prefix}.switch_mlp.up_proj.weight"] = up_proj
+            remapped["#{prefix}.switch_mlp.down_proj.weight"] = down_proj
+          end
           language_model.sanitize(remapped)
         end
 
         private
 
-        def rewrite_moe_expert_weights(weights)
-          mx = MLX::Core
-
-          layers.length.times do |layer_idx|
-            prefix = "language_model.model.layers.#{layer_idx}.mlp"
-            gate_up_key = _first_existing_key(
-              weights,
-              ["#{prefix}.experts.gate_up_proj", "#{prefix}.experts.gate_up_proj.weight"]
-            )
-            down_proj_key = _first_existing_key(
-              weights,
-              ["#{prefix}.experts.down_proj", "#{prefix}.experts.down_proj.weight"]
-            )
-
-            next unless gate_up_key && down_proj_key
-
-            gate_up = weights.delete(gate_up_key)
-            down_proj = weights.delete(down_proj_key)
-            mid = gate_up.shape[-2] / 2
-            gate_proj, up_proj = mx.split(gate_up, [mid], -2)
-
-            weights["#{prefix}.switch_mlp.gate_proj.weight"] = gate_proj
-            weights["#{prefix}.switch_mlp.up_proj.weight"] = up_proj
-            weights["#{prefix}.switch_mlp.down_proj.weight"] = down_proj
-          end
-
-          weights
-        end
-
-        def _first_existing_key(weights, candidates)
-          candidates.find { |key| weights.key?(key) }
+        def take_expert(weights, key)
+          weights.delete(key) || weights.delete("#{key}.weight")
         end
       end
 

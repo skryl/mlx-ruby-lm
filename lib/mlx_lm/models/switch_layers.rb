@@ -53,10 +53,10 @@ module MlxLm
           x
         end
 
-        def to_quantized(group_size: nil, bits: nil, mode: "affine", quantize_input: false)
+        def to_quantized(group_size: nil, bits: nil, mode: "affine", quantize_input: false, global_scale: false)
           raise ArgumentError, "Quantized input is not supported." if quantize_input
 
-          QuantizedSwitchLinear.from_switch_linear(self, group_size, bits, mode: mode)
+          QuantizedSwitchLinear.from_switch_linear(self, group_size, bits, mode: mode, global_scale: global_scale)
         end
       end
 
@@ -64,7 +64,7 @@ module MlxLm
       class QuantizedSwitchLinear < MLX::NN::Module
         attr_reader :group_size, :bits, :mode
 
-        def initialize(input_dims, output_dims, num_experts, bias: false, group_size: nil, bits: nil, mode: "affine")
+        def initialize(input_dims, output_dims, num_experts, bias: false, group_size: nil, bits: nil, mode: "affine", global_scale: false, weight: nil)
           super()
 
           @group_size, @bits = MLX::NN.__send__(:defaults_for_mode, mode, group_size, bits)
@@ -72,20 +72,18 @@ module MlxLm
 
           mx = MLX::Core
           scale = Math.sqrt(1.0 / input_dims)
-          q_weight, q_scales, *q_biases = mx.quantize(
-            mx.random_uniform(
-              [num_experts, output_dims, input_dims],
-              scale * -1.0,
-              scale,
-              mx.float32
-            ),
-            @group_size,
-            @bits,
-            @mode
-          )
-          self.weight = q_weight
-          self.scales = q_scales
-          self.biases = q_biases.empty? ? nil : q_biases[0]
+          weight ||= mx.random_uniform([num_experts, output_dims, input_dims], -scale, scale, mx.float32)
+          if global_scale
+            raise ArgumentError, "A global scale requires nvfp4 mode" unless mode == "nvfp4"
+
+            self.global_scale = mx.max(mx.abs(weight), [-2, -1]).astype(mx.float32)
+            experts = num_experts.times.map do |i|
+              mx.quantize(weight[i], @group_size, @bits, mode: mode, global_scale: self.global_scale[i])
+            end
+            self.weight, self.scales = experts.transpose.map { |values| mx.stack(values) }
+          else
+            self.weight, self.scales, self.biases = mx.quantize(weight, @group_size, @bits, mode)
+          end
           self.bias = mx.zeros([num_experts, output_dims]) if bias
 
           freeze
@@ -93,27 +91,27 @@ module MlxLm
 
         def call(x, indices, sorted_indices: false)
           mx = MLX::Core
-          q_biases = respond_to?(:biases) ? biases : nil
+          global = self["global_scale"]
+          # MLX 0.33 supports per-expert scales in gather_qmm only on GPU.
+          # On CPU undo the NVFP4 encoding scale (max E4M3 * max E2M1) after accumulation.
+          rescale = global && mx.default_device.type == :cpu
+          dtype = x.dtype
           x = mx.gather_qmm(
-            x,
-            weight,
-            scales,
-            q_biases,
-            nil,
-            indices,
-            true,
-            @group_size,
-            @bits,
-            @mode,
-            sorted_indices
+            rescale ? x.astype(mx.float32) : x, weight, scales, self["biases"],
+            rhs_indices: indices, transpose: true, group_size: @group_size, bits: @bits,
+            mode: @mode, sorted_indices: sorted_indices, global_scale: rescale ? nil : global
           )
+          if rescale
+            scale = mx.take(global, indices, 0) / (448.0 * 6.0)
+            x = (x * mx.expand_dims(scale, [-1, -2])).astype(dtype)
+          end
           if respond_to?(:bias)
             x = x + mx.expand_dims(mx.take(bias, indices, 0), -2)
           end
           x
         end
 
-        def self.from_switch_linear(linear_layer, group_size = nil, bits = nil, mode: "affine")
+        def self.from_switch_linear(linear_layer, group_size = nil, bits = nil, mode: "affine", global_scale: false)
           num_experts, output_dims, input_dims = linear_layer.weight.shape
           out = new(
             input_dims,
@@ -122,27 +120,27 @@ module MlxLm
             bias: false,
             group_size: group_size,
             bits: bits,
-            mode: mode
+            mode: mode,
+            global_scale: global_scale,
+            weight: linear_layer.weight
           )
-          q_weight, q_scales, *q_biases = MLX::Core.quantize(
-            linear_layer.weight,
-            out.group_size,
-            out.bits,
-            out.mode
-          )
-          out.weight = q_weight
-          out.scales = q_scales
-          out.biases = q_biases.empty? ? nil : q_biases[0]
           out.bias = linear_layer.bias if linear_layer.state.key?("bias")
           out
+        end
+      end
+
+      class SwiGLU < MLX::NN::Module
+        def call(x, gate)
+          MLX::NN.silu(gate) * x
         end
       end
 
       # SwitchGLU: batched expert MLP with SwiGLU activation using SwitchLinear.
       # Replaces per-token expert routing loops with gather_mm for ONNX traceability.
       class SwitchGLU < MLX::NN::Module
-        def initialize(input_dims, hidden_dims, num_experts, bias: false)
+        def initialize(input_dims, hidden_dims, num_experts, activation: nil, bias: false)
           super()
+          self.activation = activation || SwiGLU.new
           self.gate_proj = SwitchLinear.new(input_dims, hidden_dims, num_experts, bias: bias)
           self.up_proj = SwitchLinear.new(input_dims, hidden_dims, num_experts, bias: bias)
           self.down_proj = SwitchLinear.new(hidden_dims, input_dims, num_experts, bias: bias)
@@ -152,7 +150,7 @@ module MlxLm
           mx = MLX::Core
           x = mx.expand_dims(x, [-2, -3])
 
-          # Sort optimization for many tokens
+          indices = mx.stop_gradient(indices)
           do_sort = indices.size >= 64
           idx = indices
           inv_order = nil
@@ -161,14 +159,11 @@ module MlxLm
             x, idx, inv_order = SwitchLayers.gather_sort(x, indices)
           end
 
-          idx = mx.stop_gradient(idx) if training
-
           x_up = up_proj.call(x, idx, sorted_indices: do_sort)
           x_gate = gate_proj.call(x, idx, sorted_indices: do_sort)
 
-          # SwiGLU activation: silu(gate) * up
           x = down_proj.call(
-            MLX::NN.silu(x_gate) * x_up,
+            activation.call(x_up, x_gate),
             idx,
             sorted_indices: do_sort
           )
@@ -179,10 +174,6 @@ module MlxLm
 
           mx.squeeze(x, -2)
         end
-      end
-
-      # Python name compatibility alias.
-      class SwiGLU < SwitchGLU
       end
 
       # Batched expert MLP with configurable activation.
@@ -198,7 +189,7 @@ module MlxLm
           mx = MLX::Core
           x = mx.expand_dims(x, [-2, -3])
 
-          # Sort optimization for many tokens
+          indices = mx.stop_gradient(indices)
           do_sort = indices.size >= 64
           idx = indices
           inv_order = nil
@@ -206,8 +197,6 @@ module MlxLm
           if do_sort
             x, idx, inv_order = SwitchLayers.gather_sort(x, indices)
           end
-
-          idx = mx.stop_gradient(idx) if training
 
           x = fc1.call(x, idx, sorted_indices: do_sort)
           x = activation.call(x)

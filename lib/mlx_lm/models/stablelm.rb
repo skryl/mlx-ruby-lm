@@ -1,3 +1,5 @@
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module StableLM
@@ -10,6 +12,8 @@ module MlxLm
         field :intermediate_size, default: 5632
         field :vocab_size, default: 50304
         field :rope_theta, default: 10000.0
+        field :max_position_embeddings, default: 4096
+        field :rope_scaling, default: nil
         field :use_qkv_bias, default: false
         field :partial_rotary_factor, default: 0.25
         field :layer_norm_eps, default: 1e-5
@@ -39,15 +43,13 @@ module MlxLm
 
           # Partial rotary: only apply RoPE to a fraction of head_dim
           rope_dim = (args.partial_rotary_factor * @head_dim).to_i
-          self.rope = MLX::NN::RoPE.new(
-            rope_dim,
-            traditional: false,
-            base: args.rope_theta
+          self.rope = Models.initialize_rope(
+            rope_dim, args.rope_theta, false,
+            args.rope_scaling, max_position_embeddings: args.max_position_embeddings
           )
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
           queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
@@ -63,7 +65,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -121,8 +123,7 @@ module MlxLm
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])
@@ -135,6 +136,7 @@ module MlxLm
       class Model < MLX::NN::Module
         def initialize(args)
           super()
+          self.model_type = args.model_type
           @args = args
           self.model = StableLMModel.new(args)
           self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)

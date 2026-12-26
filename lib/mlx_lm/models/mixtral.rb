@@ -1,3 +1,11 @@
+# frozen_string_literal: true
+
+require_relative "../model_args"
+require_relative "../models"
+require_relative "base"
+require_relative "rope_utils"
+require_relative "shared/experts"
+
 module MlxLm
   module Models
     module Mixtral
@@ -11,6 +19,7 @@ module MlxLm
         field :vocab_size, default: 32000
         field :rms_norm_eps, default: 1e-5
         field :rope_theta, default: 1e6
+        field :max_position_embeddings, default: 131_072
         field :rope_traditional, default: false
         field :rope_scaling, default: nil
         field :num_local_experts, default: 8
@@ -37,15 +46,13 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: false)
           self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: false)
 
-          self.rope = MLX::NN::RoPE.new(
-            @head_dim,
-            traditional: args.rope_traditional,
-            base: args.rope_theta
+          self.rope = Models.initialize_rope(
+            @head_dim, args.rope_theta, args.rope_traditional,
+            args.rope_scaling, max_position_embeddings: args.max_position_embeddings
           )
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
           queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
@@ -61,7 +68,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -84,18 +91,14 @@ module MlxLm
           k = @num_experts_per_tok
 
           gates = gate.call(x)
-          inds = mx.stop_gradient(mx.argpartition(gates * -1.0, k - 1, -1))
-          take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
-
-          scores = mx.take_along_axis(gates, inds, -1)
-          scores = mx.softmax(scores.astype(mx.float32), -1).astype(gates.dtype)
-
-          y = switch_mlp.call(x, inds)
-          y = mx.sum(y * mx.expand_dims(scores, -1), -2)
-          y
+          inds = mx.stop_gradient(mx.argpartition(-gates, k - 1, -1)[:ellipsis, 0...k])
+          scores = mx.softmax(mx.take_along_axis(gates, inds, -1), axis: -1, precise: true)
+          (switch_mlp.call(x, inds) * mx.expand_dims(scores, -1)).sum(-2)
         end
       end
+
+      MixtralAttention = Attention
+      MixtralSparseMoeBlock = SparseMoeBlock
 
       class MixtralDecoderLayer < MLX::NN::Module
         def initialize(args)
@@ -123,12 +126,11 @@ module MlxLm
           self.norm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
         end
 
-        def call(inputs, cache: nil)
-          h = embed_tokens.call(inputs)
+        def call(inputs, cache: nil, input_embeddings: nil)
+          h = input_embeddings || embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])
@@ -139,17 +141,20 @@ module MlxLm
       end
 
       class Model < MLX::NN::Module
+        attr_reader :args, :model_type
+
         def initialize(args)
           super()
           @args = args
+          @model_type = args.model_type
           self.model = MixtralModel.new(args)
           unless args.tie_word_embeddings
             self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)
           end
         end
 
-        def call(inputs, cache: nil)
-          out = model.call(inputs, cache: cache)
+        def call(inputs, cache: nil, input_embeddings: nil)
+          out = model.call(inputs, cache: cache, input_embeddings: input_embeddings)
           if @args.tie_word_embeddings
             model.embed_tokens.as_linear(out)
           else
@@ -158,26 +163,14 @@ module MlxLm
         end
 
         def sanitize(weights)
-          mx = MLX::Core
-          result = weights.reject { |k, _| k.include?("self_attn.rotary_emb.inv_freq") }
-          result.delete("lm_head.weight") if @args.tie_word_embeddings
-
-          # Convert per-expert weights to stacked SwitchGLU format
-          @args.num_hidden_layers.times do |l|
-            prefix = "model.layers.#{l}"
-            [["w1", "gate_proj"], ["w2", "down_proj"], ["w3", "up_proj"]].each do |n, m|
-              ["weight", "scales", "biases"].each do |k|
-                key0 = "#{prefix}.block_sparse_moe.experts.0.#{n}.#{k}"
-                if result.key?(key0)
-                  to_join = (0...@args.num_local_experts).map { |e|
-                    result.delete("#{prefix}.block_sparse_moe.experts.#{e}.#{n}.#{k}")
-                  }
-                  result["#{prefix}.block_sparse_moe.switch_mlp.#{m}.#{k}"] = mx.stack(to_join)
-                end
-              end
-            end
+          result = weights.reject { |key, _| key.include?("self_attn.rotary_emb.inv_freq") }
+          result.delete("lm_head.weight") if args.tie_word_embeddings
+          args.num_hidden_layers.times do |i|
+            Shared::Experts.stack!(
+              result, "model.layers.#{i}.block_sparse_moe", args.num_local_experts,
+              projections: {"w1" => "gate_proj", "w2" => "down_proj", "w3" => "up_proj"}
+            )
           end
-
           result
         end
 

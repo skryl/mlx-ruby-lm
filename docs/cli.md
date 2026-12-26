@@ -1,100 +1,66 @@
-# CLI Usage
+# Command line
 
-[Back to Documentation Index](index.md)
+[Documentation index](index.md)
 
-Executable: `mlx_lm`
+Use `bundle exec mlx_lm --help` to list commands, or append `--help` to a command to see its options. Every command accepts `--model` or `--hf-path`. A local directory or previously cached Hugging Face ID works offline. Add `--download` and optionally `--revision REVISION` to fetch a checkpoint with the `hf` CLI.
 
-Commands:
+In a source checkout, replace `bundle exec mlx_lm` with `bundle exec ruby exe/mlx_lm`. Installing the Python reference also adds a command named `mlx_lm` to the active virtual environment.
 
-- `mlx_lm generate`
-- `mlx_lm chat`
-- `mlx_lm server`
-
-## Command Help
-
-Each command uses the same `OptionParser`, so `--help` output shows the same option
-set for `generate`, `chat`, and `server`.
-
-Example:
+## Generate and chat
 
 ```bash
-bundle exec ruby -Ilib exe/mlx_lm generate --help
+bundle exec mlx_lm generate --model ./model --prompt "Hello" --max-tokens 64 \
+  --temp 0.7 --top-p 0.9 --top-k 40 --seed 42 --stop "END"
+bundle exec mlx_lm chat --model ./model --system-prompt "Keep replies brief."
 ```
 
-## Quick Examples
+Use `--prompt -` to read standard input. A chat session accepts an initial `--prompt` and then reads one line per turn. Exit with `exit`, `quit`, a blank line or EOF. Checkpoint chat templates apply automatically. Use `--ignore-chat-template` for plain text.
 
-### Generate
+| Option | Effect |
+| --- | --- |
+| `--max-tokens N` | Limit the response to N tokens. The default is 256, and −1 continues until a stop condition. |
+| `--temp T`, `--temperature T` | Set the temperature. Zero selects greedy decoding. |
+| `--top-p`, `--top-k`, `--min-p`, `--min-tokens-to-keep` | Filter candidate tokens during sampling. |
+| `--xtc-probability`, `--xtc-threshold` | Configure exclusion of high-probability candidates. |
+| `--repetition-penalty`, `--presence-penalty`, `--frequency-penalty` | Penalize recent tokens. Each has a corresponding `--…-context-size` option. |
+| `--seed N` | Seed MLX random sampling. |
+| `--stop TEXT` | End on a decoded marker. Repeat for several markers. |
+| `--eos-token TOKEN` | Add a token ID or vocabulary token to the stop set. |
+| `--adapter-path PATH` | Apply a saved adapter when loading the model. |
+| `--draft-model PATH`, `--num-draft-tokens N` | Use speculative decoding with a compatible draft model. |
+| `--prefill-step-size N`, `--max-kv-size N` | Chunk the input and limit ordinary KV caches. |
+| `--kv-bits N`, `--kv-group-size N`, `--quantized-kv-start N` | Quantize eligible caches after the chosen offset. |
+| `--verbose` | Include throughput and peak memory with `generate`. |
+
+## Reuse a prefix
 
 ```bash
-mlx_lm generate --model /path/to/model --prompt "Hello" --max-tokens 64 --temp 0.7 --top-p 0.9
+bundle exec mlx_lm cache_prompt --model ./model --prompt "Context goes here" \
+  --ignore-chat-template --prompt-cache-file prefix.safetensors
+bundle exec mlx_lm generate --model ./model --prompt " Continue the paragraph." \
+  --prompt-cache-file prefix.safetensors
 ```
 
-### Chat (interactive REPL)
+The second input is a suffix. Use the same model, tokenizer, adapter and revision for both calls.
+
+## Convert and fine-tune
 
 ```bash
-mlx_lm chat --model /path/to/model --system-prompt "You are concise." --max-tokens 256 --temp 0.7
+bundle exec mlx_lm convert --model ./model --mlx-path ./packed -q --q-bits 4 --q-group-size 64
+bundle exec mlx_lm lora --model ./packed --data ./data --adapter-path ./adapter --train \
+  --iters 100 --batch-size 2 --num-layers 4 --learning-rate 0.0001
+bundle exec mlx_lm convert --model ./packed --adapter-path ./adapter \
+  --mlx-path ./fused --dequantize --dtype float16
 ```
 
-In chat mode, enter `exit`, `quit`, empty input, or EOF (`Ctrl-D`) to stop.
+The output of `convert` must be a new directory. See [quantization](quantization.md) and [fine-tuning](lora.md) for recipes and datasets.
 
-### Server
+## Measure or serve a model
 
 ```bash
-mlx_lm server --model /path/to/model --host 127.0.0.1 --port 8080
+bundle exec mlx_lm benchmark --model ./model --prompt-tokens 256 --max-tokens 64
+bundle exec mlx_lm perplexity --model ./model --prompt - --batch-size 256 < evaluation.txt
+bundle exec mlx_lm server --model ./model --host 127.0.0.1 --port 8080
 ```
 
-Serves:
-
-- `GET /v1/models`
-- `POST /v1/chat/completions`
-
-## Defaults
-
-Current defaults (`MlxLm::CLI.default_args`):
-
-- `prompt: ""`
-- `max_tokens: 256`
-- `temp: 0.0`
-- `top_p: 1.0`
-- `seed: nil`
-- `repetition_penalty: nil`
-- `repetition_context_size: 20`
-- `host: "127.0.0.1"`
-- `port: 8080`
-- `system_prompt: nil`
-- `verbose: false`
-
-## Option Behavior Matrix
-
-`Used` means command logic currently consumes the parsed value. `Parsed only` means
-the option is accepted by parser/help but not used by that command implementation.
-
-| Option | Default | `generate` | `chat` | `server` | Notes |
-| --- | --- | --- | --- | --- | --- |
-| `--model` | `nil` | Used | Used | Used | Required in practice; passed to `LoadUtils.load` / `Server.start`. |
-| `--prompt` | `""` | Used | Parsed only | Parsed only | Chat reads from stdin instead of `--prompt`. |
-| `--max-tokens` | `256` | Used | Used | Parsed only | Server request body provides per-request `max_tokens`. |
-| `--temp` | `0.0` | Used | Used | Parsed only | Server request body provides `temperature`. |
-| `--top-p` | `1.0` | Used | Parsed only | Parsed only | Chat sampler currently ignores `top_p`. |
-| `--seed` | `nil` | Parsed only | Parsed only | Parsed only | Parsed, never applied in current command paths. |
-| `--repetition-penalty` | `nil` | Parsed only | Parsed only | Parsed only | Parsed, never wired into `make_logits_processors`. |
-| `--repetition-context-size` | `20` | Parsed only | Parsed only | Parsed only | Parsed, never wired into `make_logits_processors`. |
-| `--host` | `127.0.0.1` | Parsed only | Parsed only | Used | Only used by `server`. |
-| `--port` | `8080` | Parsed only | Parsed only | Used | Only used by `server`. |
-| `--system-prompt` | `nil` | Parsed only | Used | Parsed only | Prepended as a system message for chat. |
-| `--verbose` | `false` | Used | Parsed only | Parsed only | Only affects `generate` output mode/stats. |
-
-## Caveats
-
-- Help text says `--model` can be a model path or HuggingFace ID, but current runtime
-  loading expects a local model directory (`config.json`, tokenizer files, safetensors).
-- Repetition and seed flags are currently parser-level only and do not change runtime generation behavior.
-- `chat` always builds prompts from chat turns via `MlxLm::ChatTemplate.apply`; `--prompt` is ignored.
-- `server` serves OpenAI-style endpoints but does not consume CLI generation flags (temperature/top-p/etc.).
-
-## Related Docs
-
-- [Documentation Index](index.md)
-- [Installation](installation.md)
-- [Ruby APIs](ruby-apis.md)
-- [Models](models.md)
+The benchmark writes JSON. Perplexity scores a single token sequence in chunks. See [the HTTP API](server.md) before exposing the service beyond localhost.

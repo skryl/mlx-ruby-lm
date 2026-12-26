@@ -1,5 +1,4 @@
 $LOAD_PATH.unshift File.expand_path("../../lib", __dir__)
-$LOAD_PATH.unshift File.expand_path("../../mlx-ruby/lib", __dir__)
 
 require "mlx"
 require "minitest/autorun"
@@ -7,12 +6,29 @@ require "minitest/autorun"
 require_relative "../../lib/mlx_lm/model_args"
 require_relative "../../lib/mlx_lm/models"
 require_relative "../../lib/mlx_lm/models/cache"
-require_relative "../../lib/mlx_lm/models/recurrent_gemma"
 require_relative "../../lib/mlx_lm/models/rwkv7"
 
 class Rwkv7ModelRwkv7Test < Minitest::Test
   def setup
     @mx = MLX::Core
+  end
+
+  def test_time_mixing_matches_step_outputs_and_final_state
+    rwkv = MlxLm::Models::Rwkv7
+    # The upstream Metal kernel stores head_dim / 32 values per SIMD lane.
+    # Exercise the full-width path and Ruby's small-head implementation.
+    [4, 32].each do |dim|
+      @mx.random_seed(19)
+      inputs = Array.new(6) { @mx.random_uniform([2, 3, 2, dim], -0.2, 0.2, @mx.float32) }
+      state = @mx.random_uniform([2, 2, dim, dim], -0.2, 0.2, @mx.float32)
+      output, final_state = rwkv.wkv7_kernel(*inputs, state)
+      steps = Array.new(3) do |i|
+        y, state = rwkv.wkv7_step_ops(*inputs.map { |x| x[:all, i] }, state)
+        @mx.squeeze(y, -1)
+      end
+      assert_operator (output - @mx.stack(steps, 1)).abs.max.item, :<, 1e-5
+      assert_operator (final_state - state).abs.max.item, :<, 1e-5
+    end
   end
 
   def test_rwkv7_construct_forward_shape_sanitize_and_cache
@@ -40,21 +56,27 @@ class Rwkv7ModelRwkv7Test < Minitest::Test
     assert_equal [1, 3, 67], output.shape
     assert_equal 2, model.layers.length
 
-    conv_weight = @mx.array((0...24).to_a, dtype: @mx.float32).reshape([4, 1, 6])
+    vector = @mx.arange(0, 32, 1, @mx.float32)
     weights = {
-      "blocks.0.time_mix.conv_1d.weight" => conv_weight,
-      "blocks.0.time_mix.linear_x.weight" => @mx.zeros([32, 32]).astype(@mx.float32),
+      "model.layers.0.attn.k_k" => vector,
+      "model.layers.0.attn.k_a" => vector,
+      "model.layers.0.attn.g_norm.weight" => vector,
+      "model.layers.0.attn.g_norm.bias" => vector,
+      "model.layers.0.ffn.x_k" => vector,
     }
     sanitized = model.sanitize(weights)
-    sanitized_conv = sanitized["model.layers.0.temporal_block.conv_1d.weight"]
-    @mx.eval(sanitized_conv)
-    assert_equal [4, 6, 1], sanitized_conv.shape
-    assert sanitized.key?("model.layers.0.temporal_block.linear_x.weight")
+    weights.keys.take(4).each do |name|
+      assert_equal [4, 8], sanitized.fetch(name).shape
+      assert_equal vector.reshape(4, 8).to_a, sanitized.fetch(name).to_a
+    end
+    assert_equal [32], sanitized.fetch("model.layers.0.ffn.x_k").shape
 
     cache = model.make_cache
     assert_equal 2, cache.length
     assert_instance_of MlxLm::ArraysCache, cache[0]
     assert_instance_of MlxLm::ArraysCache, cache[1]
+    model.call(tokens, cache: cache)
+    assert_equal [[1, 1, 32], [1, 4, 8, 8], [1, 1, 32]], cache.first.cache.map(&:shape)
   end
 end
 

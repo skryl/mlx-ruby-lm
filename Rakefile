@@ -1,6 +1,8 @@
 require "fileutils"
 require "rbconfig"
 require "rake/testtask"
+require "rubygems/package"
+require "digest"
 require_relative "tasks/onnx_report_task"
 require_relative "tasks/parity_inventory_task"
 
@@ -11,8 +13,20 @@ TEST_DEVICE_CHOICES = %w[cpu gpu].freeze
 DEFAULT_TEST_DEVICES = %w[cpu gpu].freeze
 GEMSPEC_FILE = File.expand_path("mlx-ruby-lm.gemspec", __dir__)
 GEM_VERSION_FILE = File.expand_path("lib/mlx_lm/version.rb", __dir__)
+TEST_GEM_DIR = File.expand_path("tmp/packages", __dir__)
 TEST_GEM_HOME = File.expand_path("tmp/gem_home", __dir__)
 TEST_GEM_SCRIPT = File.expand_path("tmp/gem_version_smoke_test.rb", __dir__)
+
+def lm_gemspec
+  Gem::Specification.load(GEMSPEC_FILE) || raise("Could not load gemspec: #{GEMSPEC_FILE}")
+end
+
+def build_lm_gem(directory, spec = lm_gemspec)
+  FileUtils.mkdir_p(directory)
+  artifact = File.join(directory, spec.file_name)
+  sh("gem", "build", GEMSPEC_FILE, "--strict", "--output", artifact)
+  artifact
+end
 
 def parse_test_devices(args)
   raw_values = []
@@ -90,13 +104,13 @@ namespace :test do
   end
 
   desc "Run full test suite including ONNX full export tests"
-  task :all do
+  task :all, [:devices] do |_task, args|
     previous_full_export = ENV["ONNX_FULL_EXPORT"]
     ENV["ONNX_FULL_EXPORT"] = "1"
 
     begin
       Rake::Task[:test].reenable
-      Rake::Task[:test].invoke
+      Rake::Task[:test].invoke(*parse_test_devices(args))
     ensure
       if previous_full_export.nil?
         ENV.delete("ONNX_FULL_EXPORT")
@@ -106,25 +120,43 @@ namespace :test do
     end
   end
 
-  desc "Build gem, install into tmp/gem_home, and print installed gem version"
+  desc "Install the gem in isolation and run a native forward pass"
   task :gem do
-    spec = Gem::Specification.load(GEMSPEC_FILE)
-    raise "Could not load gemspec: #{GEMSPEC_FILE}" unless spec
-
-    Rake::Task["gem:build"].invoke
-
-    gem_file = File.expand_path("#{spec.name}-#{spec.version}.gem", __dir__)
+    spec = lm_gemspec
+    # Leave the tracked release archive untouched when testing local changes.
+    gem_file = build_lm_gem(TEST_GEM_DIR, spec)
     raise "Built gem artifact not found: #{gem_file}" unless File.exist?(gem_file)
+
+    package = Gem::Package.new(gem_file)
+    package.verify
+    raise "Unexpected packaged name or version" unless package.spec.full_name == spec.full_name
+    missing = %w[lib/mlx_lm.rb lib/mlx_lm/version.rb exe/mlx_lm script/cargo-ruby41 LICENSE.txt CHANGELOG.md README.md] - package.contents
+    raise "Missing package files: #{missing.join(', ')}" unless missing.empty?
+    puts "SHA256 #{Digest::SHA256.file(gem_file).hexdigest}  #{File.basename(gem_file)}"
 
     FileUtils.rm_rf(TEST_GEM_HOME)
     FileUtils.mkdir_p(TEST_GEM_HOME)
     FileUtils.mkdir_p(File.dirname(TEST_GEM_SCRIPT))
 
-    smoke_script = <<~RUBY
-      require "rubygems"
-      gem_spec = Gem::Specification.find_by_name("mlx-ruby-lm")
-      version_file = File.join(gem_spec.full_gem_path, "lib", "mlx_lm", "version.rb")
-      load version_file
+    smoke_script = <<~'RUBY'
+      installed = File.expand_path(ARGV.fetch(0))
+      $LOAD_PATH.unshift(installed)
+      require "mlx_lm"
+      require "webrick"
+      require "tokenizers"
+      abort "Wrong installed version" unless MlxLm::VERSION == ARGV.fetch(1)
+      abort "Loaded LM from the source checkout" unless $LOADED_FEATURES.include?(File.join(installed, "mlx_lm.rb"))
+      abort "MLX extension missing" unless MLX.native_available?
+      config = {
+        "model_type" => "llama", "hidden_size" => 16, "vocab_size" => 32, "num_hidden_layers" => 1,
+        "intermediate_size" => 24, "num_attention_heads" => 2, "num_key_value_heads" => 2,
+        "rms_norm_eps" => 1e-6, "tie_word_embeddings" => true
+      }
+      klass, args = MlxLm::Models.get_classes(config)
+      model = klass.new(args.from_dict(config)).eval
+      output = model.call(MLX::Core.array([[1, 2, 3]]))
+      MLX::Core.eval(output)
+      abort "Unexpected forward result" unless output.shape == [1, 3, 32]
       puts MlxLm::VERSION
     RUBY
     File.write(TEST_GEM_SCRIPT, smoke_script)
@@ -141,6 +173,14 @@ namespace :test do
       "RUBYGEMS_GEMDEPS" => nil,
     }
 
+    # Use the packaged LM code alongside its pinned runtime dependencies.
+    # Loading the source gemspec here would predefine the source version.
+    runtime_paths = spec.runtime_dependencies.flat_map do |dependency|
+      runtime = Gem.loaded_specs.fetch(dependency.name)
+      raise "Unsatisfied gem dependency: #{dependency}" unless dependency.match?(runtime)
+
+      runtime.full_require_paths
+    end
     run_smoke_test = proc do
       sh(
         gem_env,
@@ -150,8 +190,12 @@ namespace :test do
         "--ignore-dependencies",
         "--no-document"
       )
-
-      sh(gem_env, RbConfig.ruby, TEST_GEM_SCRIPT)
+      installed = File.join(TEST_GEM_HOME, "gems", "#{spec.name}-#{spec.version}", "lib")
+      smoke_env = gem_env.merge("RUBYLIB" => runtime_paths.join(File::PATH_SEPARATOR))
+      sh(smoke_env, RbConfig.ruby, TEST_GEM_SCRIPT, installed, spec.version.to_s)
+      executable = File.join(File.dirname(installed), "exe", "mlx_lm")
+      cli_env = smoke_env.merge("RUBYLIB" => ([installed] + runtime_paths).join(File::PATH_SEPARATOR))
+      sh(cli_env, RbConfig.ruby, executable, "--version")
     end
 
     if defined?(Bundler) && Bundler.respond_to?(:with_unbundled_env)
@@ -179,9 +223,15 @@ namespace :parity do
 end
 
 namespace :onnx do
-  desc "Run compat-only ONNX suite and generate report artifacts under test/reports"
-  task :report do
-    OnnxReportTask.run!
+  desc "Compare exported models against Ruby logits on CPU with ONNX Runtime"
+  task :runtime, [:model] do |_task, args|
+    require_relative "tasks/onnx_runtime_task"
+    OnnxRuntimeTask.run!(args.to_a)
+  end
+
+  desc "Generate ONNX reports (onnx:report[all] for all CPU tests, ONNX_REPORT_COMPACT=1 for snapshots)"
+  task :report, [:suite] do |_task, args|
+    OnnxReportTask.run!(suite: args.fetch(:suite, "compat"))
   end
 end
 
@@ -211,18 +261,16 @@ namespace :gem do
 
   desc "Build gem package from mlx-ruby-lm.gemspec."
   task :build do
-    sh("gem", "build", GEMSPEC_FILE)
+    build_lm_gem(__dir__)
   end
 
-  desc "Publish built gem package to RubyGems."
-  task push: :build do
-    spec = Gem::Specification.load(GEMSPEC_FILE)
-    raise "Could not load gemspec: #{GEMSPEC_FILE}" unless spec
-
-    gem_file = File.expand_path("#{spec.name}-#{spec.version}.gem", __dir__)
+  desc "Publish the verified gem to RubyGems (manual release only)"
+  task push: "test:gem" do
+    spec = lm_gemspec
+    gem_file = File.join(TEST_GEM_DIR, spec.file_name)
     raise "Built gem artifact not found: #{gem_file}" unless File.exist?(gem_file)
 
-    sh("gem", "push", gem_file)
+    sh("gem", "push", gem_file, "--host", spec.metadata.fetch("allowed_push_host"))
   end
 end
 

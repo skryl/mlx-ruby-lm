@@ -1,16 +1,55 @@
+# frozen_string_literal: true
+
 require_relative "activations"
+require_relative "base"
 require_relative "cache"
-require_relative "pipeline"
+require_relative "shared/distributed"
 require_relative "rope_utils"
 
 module MlxLm
   module Models
     module Ministral3
+      # E4M3 checkpoint bytes are MXFP8 values with unit group scales. Keep
+      # them packed, then apply the original per-tensor or per-row output scale.
+      class Fp8Linear < MLX::NN::QuantizedLinear
+        def initialize(input_dims, output_dims, per_row:)
+          super(input_dims, output_dims, bias: false, group_size: 32, bits: 8, mode: "mxfp8")
+          self.output_scale = MLX::Core.ones(per_row ? [output_dims] : [])
+          freeze
+        end
+
+        def call(x)
+          x = MLX::NN.sum_gradients(@group).call(x) if @group && @shard_outputs
+          y = super(x)
+          y = MLX::Core.all_sum(y, group: @group) if @group && !@shard_outputs
+          (y * output_scale).astype(y.dtype)
+        end
+
+        def shard(direction, group)
+          @group = group
+          @shard_outputs = direction == "all-to-sharded"
+          axes = lambda do |path, value|
+            if path.end_with?("output_scale")
+              [0, 1] if @shard_outputs && value.ndim == 1
+            else
+              [@shard_outputs ? 0 : 1, 1]
+            end
+          end
+          MLX::NN.shard_inplace(self, axes, group: group)
+        end
+      end
+
+      def self.shard_linear(linear, direction, group)
+        return linear.shard(direction, group) if linear.is_a?(Fp8Linear)
+
+        MLX::NN.shard_linear(linear, direction, group: group)
+      end
+
       def self.llama4_attn_scale(size, offset, beta, max_position_embeddings)
         mx = MLX::Core
-        positions = mx.arange(size) + offset
+        positions = Models.position_ids(size, offset)
         scale = 1.0 + beta.to_f * mx.log(1.0 + mx.floor(positions / max_position_embeddings.to_f))
-        scale.reshape([size, 1])
+        scale.ndim == 2 ? scale.reshape(-1, 1, size, 1) : scale.reshape(size, 1)
       end
 
       class ModelArgs < BaseModelArgs
@@ -64,6 +103,10 @@ module MlxLm
           @n_kv_heads = args.num_key_value_heads
           @head_dim = args.head_dim
           @scale = @head_dim**(-0.5)
+          @scaling_beta = args.rope_parameter("llama_4_scaling_beta", 0.0)
+          @original_max_position_embeddings = args.rope_parameter(
+            "original_max_position_embeddings", args.max_position_embeddings
+          )
 
           self.q_proj = MLX::NN::Linear.new(dim, @n_heads * @head_dim, bias: false)
           self.k_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: false)
@@ -79,9 +122,21 @@ module MlxLm
           )
         end
 
-        def call(x, attn_scale:, mask: nil, cache: nil)
-          mx = MLX::Core
-          b, l, _d = x.shape
+        def shard(group)
+          self.q_proj = Ministral3.shard_linear(q_proj, "all-to-sharded", group)
+          self.k_proj = Ministral3.shard_linear(k_proj, "all-to-sharded", group)
+          self.v_proj = Ministral3.shard_linear(v_proj, "all-to-sharded", group)
+          self.o_proj = Ministral3.shard_linear(o_proj, "sharded-to-all", group)
+          @n_heads /= group.size
+          @n_kv_heads /= group.size
+        end
+
+        def call(x, attn_scale: nil, mask: nil, cache: nil)
+          b, l, = x.shape
+          offset = cache&.offset || 0
+          attn_scale ||= Ministral3.llama4_attn_scale(
+            l, offset, @scaling_beta, @original_max_position_embeddings || l
+          ).astype(x.dtype)
 
           queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
           keys = k_proj.call(x).reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
@@ -97,7 +152,7 @@ module MlxLm
           end
 
           queries = queries * attn_scale
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -117,6 +172,12 @@ module MlxLm
         def call(x)
           down_proj.call(Activations.swiglu(gate_proj.call(x), up_proj.call(x)))
         end
+
+        def shard(group)
+          self.gate_proj = Ministral3.shard_linear(gate_proj, "all-to-sharded", group)
+          self.up_proj = Ministral3.shard_linear(up_proj, "all-to-sharded", group)
+          self.down_proj = Ministral3.shard_linear(down_proj, "sharded-to-all", group)
+        end
       end
 
       class TransformerBlock < MLX::NN::Module
@@ -131,7 +192,7 @@ module MlxLm
           self.post_attention_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
         end
 
-        def call(x, attn_scale:, mask: nil, cache: nil)
+        def call(x, attn_scale: nil, mask: nil, cache: nil)
           r = self_attn.call(input_layernorm.call(x), attn_scale: attn_scale, mask: mask, cache: cache)
           h = x + r
           r = mlp.call(post_attention_layernorm.call(h))
@@ -140,8 +201,9 @@ module MlxLm
       end
 
       class LanguageModel < MLX::NN::Module
-        include PipelineMixin
-        attr_reader :sliding_window
+        include Shared::Pipeline
+
+        attr_reader :sliding_window, :fa_idx, :swa_idx
 
         def initialize(args)
           super()
@@ -152,89 +214,39 @@ module MlxLm
             TransformerBlock.new(args, use_sliding: layer_type == "sliding_attention")
           end
           self.norm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
+          update_attention_indices
+        end
+
+        def pipeline(group, split: nil)
+          super
+          update_attention_indices
+          self
         end
 
         def call(inputs, cache: nil, input_embeddings: nil)
           h = input_embeddings || embed_tokens.call(inputs)
-          active_layers = pipeline_layers
-          layer_cache = cache || Array.new(active_layers.length)
-
-          first_cache = layer_cache.find { |entry| !entry.nil? }
-          offset = first_cache ? first_cache.offset : 0
-
-          fa_idx = nil
-          swa_idx = nil
-          active_layers.each_with_index do |layer, i|
-            if layer.use_sliding
-              swa_idx ||= i
-            else
-              fa_idx ||= i
-            end
-            break if fa_idx && swa_idx
+          offset = cache&.first&.offset || 0
+          fa_mask = Models.create_attention_mask(h, cache&.[](@fa_idx)) if @fa_idx
+          if @swa_idx
+            swa_mask = Models.create_attention_mask(h, cache&.[](@swa_idx), window_size: @sliding_window)
           end
 
-          fa_mask = fa_idx.nil? ? nil : _create_attention_mask(h, layer_cache[fa_idx])
-          swa_mask = if swa_idx.nil?
-            nil
-          else
-            _create_attention_mask(h, layer_cache[swa_idx], window_size: @sliding_window)
-          end
-
-          beta = @args.rope_parameter("llama_4_scaling_beta", 0.0).to_f
-          max_pos = @args.rope_parameter(
-            "original_max_position_embeddings",
-            @args.max_position_embeddings || h.shape[1]
-          ).to_i
-          max_pos = 1 if max_pos <= 0
-
-          attn_scale = MlxLm::Models::Ministral3.llama4_attn_scale(
-            inputs.shape[1],
-            offset,
-            beta,
-            max_pos
-          ).astype(h.dtype)
-
-          active_layers.each_with_index do |layer, idx|
+          beta = @args.rope_parameter("llama_4_scaling_beta", 0.0)
+          max_pos = @args.rope_parameter("original_max_position_embeddings", @args.max_position_embeddings)
+          attn_scale = Ministral3.llama4_attn_scale(h.shape[1], offset, beta, max_pos || h.shape[1]).astype(h.dtype)
+          h = receive_hidden(h)
+          pipeline_layers.each_with_index do |layer, idx|
             mask = layer.use_sliding ? swa_mask : fa_mask
-            h = layer.call(h, attn_scale: attn_scale, mask: mask, cache: layer_cache[idx])
+            h = layer.call(h, attn_scale: attn_scale, mask: mask, cache: cache&.[](idx))
           end
-
-          norm.call(h)
+          norm.call(send_hidden(h, cache&.last))
         end
 
         private
 
-        def _create_attention_mask(h, cache = nil, window_size: nil)
-          n = h.shape[1]
-          if cache && cache.respond_to?(:make_mask)
-            return cache.make_mask(n, window_size: window_size)
-          end
-
-          if window_size
-            offset = cache ? cache.offset : 0
-            if cache && cache.instance_variable_defined?(:@max_size)
-              max_size = cache.instance_variable_get(:@max_size)
-              offset = [max_size - 1, offset].min if max_size && max_size > 0
-            end
-
-            return _create_causal_mask(n, offset: offset, window_size: window_size) if offset + n > window_size
-          end
-
-          return nil if n == 1
-
-          "causal"
-        end
-
-        def _create_causal_mask(n, offset: 0, window_size: nil)
-          mx = MLX::Core
-          rinds = mx.arange(0, offset + n, 1, mx.int32).reshape([1, offset + n])
-          linds = mx.arange(offset, offset + n, 1, mx.int32).reshape([n, 1])
-
-          mask = mx.greater_equal(linds, rinds)
-          if window_size
-            mask = mx.logical_and(mask, mx.less(linds, mx.add(rinds, window_size)))
-          end
-          mask
+        def update_attention_indices
+          @fa_idx = pipeline_layers.index { |layer| !layer.use_sliding }
+          @swa_idx = pipeline_layers.index(&:use_sliding)
         end
       end
 
@@ -254,32 +266,56 @@ module MlxLm
           if @args.tie_word_embeddings
             model.embed_tokens.as_linear(out)
           else
-            lm_head.call(out)
+            logits = lm_head.call(out)
+            @sharding_group ? Models.gather_last_axis(logits, @sharding_group) : logits
           end
         end
 
         def sanitize(weights)
-          sanitized = weights.reject do |key, _|
-            key_name = key.to_s
-            key_name.include?("self_attn.rotary_emb.inv_freq") || key_name.include?("self_attn.rope.inv_freq")
+          mx = MLX::Core
+          result = {}
+          weights.each do |key, value|
+            next if key.include?("activation_scale") || key.end_with?("rotary_emb.inv_freq", "rope.inv_freq")
+            next if @args.tie_word_embeddings && key.start_with?("lm_head.")
+
+            result[key.sub(/\.weight_scale_inv\z/, ".output_scale")] = value
           end
-          sanitized.delete("lm_head.weight") if @args.tie_word_embeddings
+          split_fused_projections!(result)
+          replacements = {}
+          named_modules.each do |path, layer|
+            next unless layer.is_a?(MLX::NN::Linear)
+            next unless (scale = result["#{path}.output_scale"])
 
-          new_weights = {}
-          sanitized.each do |key, value|
-            key_name = key.to_s
-            if key_name.include?("weight_scale_inv")
-              wk = key_name.sub("_scale_inv", "")
-              next unless sanitized.key?(wk)
-
-              new_weights[wk] = sanitized[wk] * value
-            elsif key_name.include?("activation_scale")
+            key = "#{path}.weight"
+            weight = result.fetch(key)
+            if weight.dtype == mx.uint8
+              result[key] = weight.view(mx.uint32)
+              result["#{path}.scales"] = mx.full([weight.shape[0], weight.shape[1] / 32], 127, mx.uint8)
+            elsif weight.dtype != mx.uint32
+              # Older, already decoded floating point checkpoints.
+              result.delete("#{path}.output_scale")
+              result[key] = weight * (scale.ndim == 1 ? mx.expand_dims(scale, -1) : scale)
               next
-            elsif !new_weights.key?(key)
-              new_weights[key] = value
             end
+            replacements[path] = Fp8Linear.new(*layer.weight.shape.reverse, per_row: scale.ndim == 1)
           end
-          new_weights
+          update_modules(MLX::Utils.tree_unflatten(replacements)) unless replacements.empty?
+          result
+        end
+
+        def shard(group = nil)
+          group ||= MLX::Core.init
+          unless @args.tie_word_embeddings
+            raise ArgumentError, "Group size must divide vocab_size" unless (@args.vocab_size % group.size).zero?
+
+            self.lm_head = Ministral3.shard_linear(lm_head, "all-to-sharded", group)
+            @sharding_group = group
+          end
+          layers.each do |layer|
+            layer.self_attn.shard(group)
+            layer.mlp.shard(group)
+          end
+          self
         end
 
         def layers
@@ -293,6 +329,30 @@ module MlxLm
               MlxLm::RotatingKVCache.new(max_size: max_size)
             else
               MlxLm::KVCache.new
+            end
+          end
+        end
+
+        private
+
+        # Current MLX conversions can fuse projections. Preserve the original
+        # Ruby parameter names for mixed-bit recipes and adapters.
+        def split_fused_projections!(weights)
+          q = @args.num_attention_heads * @args.head_dim
+          kv = @args.num_key_value_heads * @args.head_dim
+          weights.keys.each do |key|
+            case key
+            when /\.self_attn\.qkv_proj\./
+              parts, split = %w[q_proj k_proj v_proj], [q, q + kv]
+            when /\.mlp\.gate_up_proj\./
+              parts, split = %w[gate_proj up_proj], 2
+            else
+              next
+            end
+            value = weights.delete(key)
+            chunks = value.ndim.zero? ? Array.new(parts.size, value) : MLX::Core.split(value, split, 0)
+            parts.zip(chunks).each do |part, chunk|
+              weights[key.sub(/(?:qkv|gate_up)_proj/, part)] = chunk
             end
           end
         end

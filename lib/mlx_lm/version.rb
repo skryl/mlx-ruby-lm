@@ -1,3 +1,3 @@
 module MlxLm
-  VERSION = "0.30.7.1"
+  VERSION = "0.33.0"
 end

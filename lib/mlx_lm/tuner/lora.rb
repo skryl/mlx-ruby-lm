@@ -1,181 +1,224 @@
+# frozen_string_literal: true
+
 module MlxLm
   module Tuner
-    # LoRA adapter for Linear layers.
-    # Forward: y = linear(x) + scale * (dropout(x) @ lora_a @ lora_b)
-    class LoRALinear < MLX::NN::Module
-      def self.from_base(linear, r: 8, dropout: 0.0, scale: 20.0)
-        if linear.is_a?(MLX::NN::QuantizedLinear)
-          input_dims = linear.instance_variable_get(:@weight).shape[1] * 32 /
-                       (linear.instance_variable_get(:@bits) || 4)
-          output_dims = linear.instance_variable_get(:@weight).shape[0]
-          bias = !linear.instance_variable_get(:@bias).nil?
-        else
-          weight = linear.weight
-          output_dims, input_dims = weight.shape
-          bias = !linear.respond_to?(:bias) || !linear.bias.nil? rescue false
-        end
-        lora = new(input_dims, output_dims, r: r, dropout: dropout, scale: scale, bias: bias)
-        lora.linear = linear
-        lora
+    module Adapter
+      attr_accessor :scale
+
+      def self.dimensions(layer)
+        dims = layer.weight.shape.dup
+        dims[-1] = dims.last * 32 / layer.bits if layer["scales"]
+        dims
       end
 
-      def initialize(input_dims, output_dims, r: 8, dropout: 0.0, scale: 20.0, bias: false)
-        super()
-        mx = MLX::Core
-        @scale = scale
-        self.linear = MLX::NN::Linear.new(input_dims, output_dims, bias: bias)
-        self.dropout = MLX::NN::Dropout.new(dropout)
+      private
 
-        # Initialize LoRA matrices
-        lora_scale = 1.0 / Math.sqrt(input_dims)
-        self.lora_a = mx.random_uniform(
-          [input_dims, r], -lora_scale, lora_scale, mx.float32
-        )
-        self.lora_b = mx.zeros([r, output_dims])
+      def initialize_adapter(a_shape, b_shape, width, dropout, scale)
+        raise ArgumentError, "Adapter rank must be positive" unless a_shape.all?(&:positive?)
+
+        @scale = scale
+        self.dropout = MLX::NN::Dropout.new(dropout)
+        bound = 1.0 / Math.sqrt(width)
+        self.lora_a = MLX::Core.random_uniform(a_shape, -bound, bound, MLX::Core.float32)
+        self.lora_b = MLX::Core.zeros(b_shape)
+      end
+
+      def fused_layer(base, dense, dequantize)
+        dense.bias = base.bias if base["bias"]
+        return dense if dequantize || !base["scales"]
+
+        options = {group_size: base.group_size, bits: base.bits, mode: base.mode}
+        options[:global_scale] = true if base["global_scale"]
+        dense.to_quantized(**options)
+      end
+    end
+
+    class LoRALinear < MLX::NN::Module
+      include Adapter
+
+      def self.from_base(linear, **options)
+        out, width = Adapter.dimensions(linear)
+        new(width, out, linear: linear, **options)
+      end
+
+      def initialize(input_dims, output_dims, r: 8, dropout: 0.0, scale: 20.0, bias: false, linear: nil)
+        super()
+        self.linear = linear || MLX::NN::Linear.new(input_dims, output_dims, bias: bias)
+        initialize_adapter([input_dims, r], [r, output_dims], input_dims, dropout, scale)
       end
 
       def call(x)
-        mx = MLX::Core
-        y = linear.call(x)
-        z = dropout.call(x)
-        z = mx.matmul(mx.matmul(z, lora_a), lora_b)
-        y + z * @scale
+        linear.call(x) + delta(x)
       end
 
       def fuse(dequantize: false)
+        weight = adapted_weight(Quantize.dequantized_weight(linear))
+        dense = MLX::NN::Linear.new(*weight.shape.reverse, bias: false)
+        dense.weight = weight
+        fused_layer(linear, dense, dequantize)
+      end
+
+      private
+
+      def delta(x)
         mx = MLX::Core
-        lin = linear
+        (mx.matmul(mx.matmul(dropout.call(x), lora_a), lora_b) * scale).astype(x.dtype)
+      end
 
-        if dequantize && lin.is_a?(MLX::NN::QuantizedLinear)
-          lin = MlxLm::Quantize.linear_from_quantized(lin)
-        end
-
-        weight = lin.weight
-        bias_val = lin.respond_to?(:bias) ? lin.bias : nil
-
-        # Fuse: W' = W + scale * (lora_a @ lora_b)^T
-        lora_weight = mx.matmul(lora_a, lora_b)
-        fused_weight = weight + mx.transpose(lora_weight) * @scale
-
-        out_features, in_features = fused_weight.shape
-        result = MLX::NN::Linear.new(in_features, out_features, bias: !bias_val.nil?)
-        result.weight = fused_weight
-        result.bias = bias_val if bias_val
-        result
+      def adapted_weight(weight)
+        weight + MLX::Core.matmul(lora_b.T * scale, lora_a.T).astype(weight.dtype)
       end
     end
 
-    # Compatibility wrapper for SwitchLinear LoRA adaptation paths.
-    class LoRASwitchLinear < LoRALinear
-      def call(x, indices = nil, **kwargs)
-        mx = MLX::Core
-        y = if indices.nil?
-          linear.call(x)
-        else
-          linear.call(x, indices, **kwargs)
-        end
+    class LoRASwitchLinear < MLX::NN::Module
+      include Adapter
 
-        z = dropout.call(x)
-        z = mx.matmul(mx.matmul(z, lora_a), lora_b)
-        y + z * @scale
-      end
-    end
+      attr_reader :num_experts
 
-    # LoRA adapter for Embedding layers.
-    class LoRAEmbedding < MLX::NN::Module
-      def self.from_base(embedding, r: 8, dropout: 0.0, scale: 20.0)
-        weight = embedding.weight
-        num_embeddings, dims = weight.shape
-        lora = new(num_embeddings, dims, r: r, dropout: dropout, scale: scale)
-        lora.embedding = embedding
-        lora
+      def self.from_base(linear, **options)
+        experts, out, width = Adapter.dimensions(linear)
+        new(width, out, experts, linear: linear, **options)
       end
 
-      def initialize(num_embeddings, dims, r: 8, dropout: 0.0, scale: 20.0)
+      def initialize(input_dims, output_dims, num_experts, r: 8, dropout: 0.0, scale: 20.0, bias: false, linear: nil)
         super()
-        mx = MLX::Core
-        @scale = scale
-        self.embedding = MLX::NN::Embedding.new(num_embeddings, dims)
-        self.dropout = MLX::NN::Dropout.new(dropout)
+        @num_experts = num_experts
+        self.linear = linear || Models::SwitchLayers::SwitchLinear.new(input_dims, output_dims, num_experts, bias: bias)
+        initialize_adapter([num_experts, r, input_dims], [num_experts, output_dims, r], input_dims, dropout, scale)
+      end
 
-        lora_scale = 1.0 / Math.sqrt(num_embeddings)
-        self.lora_a = mx.random_uniform(
-          [num_embeddings, r], -lora_scale, lora_scale, mx.float32
-        )
-        self.lora_b = mx.zeros([r, dims])
+      # A separate low-rank update belongs to each expert. Use the same
+      # routing and sorting information for both products and the base layer.
+      def call(x, indices, sorted_indices: false)
+        mx = MLX::Core
+        y = linear.call(x, indices, sorted_indices: sorted_indices)
+        z = mx.gather_mm(dropout.call(x), mx.swapaxes(lora_a, -1, -2), nil, indices, sorted_indices)
+        z = mx.gather_mm(z, mx.swapaxes(lora_b, -1, -2), nil, indices, sorted_indices)
+        y + (scale * z).astype(x.dtype)
+      end
+
+      def fuse(dequantize: false)
+        weight = Quantize.dequantized_weight(linear)
+        dense = Models::SwitchLayers::SwitchLinear.new(*weight.shape.reverse)
+        dense.weight = weight + MLX::Core.matmul(lora_b * scale, lora_a).astype(weight.dtype)
+        fused_layer(linear, dense, dequantize)
+      end
+    end
+
+    class LoRAEmbedding < MLX::NN::Module
+      include Adapter
+
+      def self.from_base(embedding, **options)
+        new(*Adapter.dimensions(embedding), embedding: embedding, **options)
+      end
+
+      def initialize(num_embeddings, dims, r: 8, dropout: 0.0, scale: 20.0, embedding: nil)
+        super()
+        self.embedding = embedding || MLX::NN::Embedding.new(num_embeddings, dims)
+        initialize_adapter([num_embeddings, r], [r, dims], num_embeddings, dropout, scale)
       end
 
       def call(x)
-        mx = MLX::Core
         y = embedding.call(x)
-        # LoRA for embedding: look up lora_a rows, then multiply by lora_b
-        z = mx.matmul(mx.take(lora_a, x, 0), lora_b)
-        z = dropout.call(z)
-        y + z * @scale
+        y + dropout.call(delta(x)).astype(y.dtype)
       end
 
       def as_linear(x)
         mx = MLX::Core
-        y = embedding.as_linear(x)
-        z = mx.matmul(mx.matmul(dropout.call(x), mx.transpose(lora_b)), mx.transpose(lora_a))
-        y + z * @scale
+        z = mx.matmul(mx.matmul(dropout.call(x), lora_b.T), lora_a.T)
+        embedding.as_linear(x) + (z * scale).astype(x.dtype)
       end
 
       def fuse(dequantize: false)
+        weight = adapted_weight(Quantize.dequantized_weight(embedding))
+        dense = MLX::NN::Embedding.new(*weight.shape)
+        dense.weight = weight
+        fused_layer(embedding, dense, dequantize)
+      end
+
+      private
+
+      def delta(x)
         mx = MLX::Core
-        embed = embedding
+        mx.matmul(mx.take(lora_a, x, 0), lora_b) * scale
+      end
 
-        if dequantize && embed.is_a?(MLX::NN::QuantizedEmbedding)
-          embed = MlxLm::Quantize.embedding_from_quantized(embed)
-        end
-
-        weight = embed.weight
-        lora_weight = mx.matmul(lora_a, lora_b)
-        fused_weight = weight + lora_weight * @scale
-
-        num_embeddings, dims = fused_weight.shape
-        result = MLX::NN::Embedding.new(num_embeddings, dims)
-        result.weight = fused_weight
-        result
+      def adapted_weight(weight)
+        weight + MLX::Core.matmul(lora_a * scale, lora_b).astype(weight.dtype)
       end
     end
 
     module_function
 
-    # Default LoRA target keys (layer names that get LoRA applied)
     DEFAULT_LORA_KEYS = %w[self_attn.q_proj self_attn.k_proj self_attn.v_proj].freeze
 
-    # Apply LoRA layers to a model's last N layers.
-    def apply_lora_layers(model, num_layers: nil, config: {})
-      rank = config["rank"] || config[:rank] || 8
-      scale = config["scale"] || config[:scale] || 20.0
-      dropout = config["dropout"] || config[:dropout] || 0.0
-      keys = config["keys"] || config[:keys] || DEFAULT_LORA_KEYS
+    def apply_lora_layers(model, num_layers: nil, config: {}, use_dora: false)
+      params = config.transform_keys(&:to_s)
+      if params.key?("alpha") && !params.key?("scale")
+        raise ArgumentError, "LoRA uses scale. Set scale explicitly for an adapter with alpha."
+      end
 
+      options = {r: params.fetch("rank", 8), scale: params.fetch("scale", 20.0), dropout: params.fetch("dropout", 0.0)}
+      keys = params["keys"]&.map(&:to_s)
+      # Without keys, adapt every eligible projection within the selected
+      # transformer blocks. An explicit path may also target a tied embedding
+      # or an output head outside those blocks.
       layers = model.layers
-      num_layers ||= layers.length
-      target_layers = layers.last(num_layers)
+      selected = num_layers && num_layers.positive? ? layers.last(num_layers) : layers
+      groups = selected.map { |layer| [layer, false] }
+      groups << [model, true] if keys
+      groups.each do |root, absolute|
+        replacements = {}
+        root.named_modules.each do |name, layer|
+          next if name.empty?
+          next if keys && !keys.any? { |key| key == name || (!absolute && name.end_with?(".#{key}")) }
 
-      target_layers.each do |layer|
-        _apply_lora_to_module(layer, "", keys, rank: rank, scale: scale, dropout: dropout)
-      end
-    end
+          adapter = case layer
+          when MLX::NN::Linear, MLX::NN::QuantizedLinear
+            use_dora ? DoRALinear : LoRALinear
+          when MLX::NN::Embedding, MLX::NN::QuantizedEmbedding
+            use_dora ? DoRAEmbedding : LoRAEmbedding
+          when Models::SwitchLayers::SwitchLinear, Models::SwitchLayers::QuantizedSwitchLinear
+            raise ArgumentError, "DoRA does not support routed experts" if use_dora
 
-    def _apply_lora_to_module(mod, prefix, keys, rank:, scale:, dropout:)
-      mod.state.each do |key, value|
-        full_key = prefix.empty? ? key : "#{prefix}.#{key}"
-
-        if value.is_a?(MLX::NN::Linear) && keys.any? { |k| full_key.end_with?(k) || full_key.include?(k) }
-          lora = LoRALinear.from_base(value, r: rank, scale: scale, dropout: dropout)
-          mod.state[key] = lora
-        elsif value.is_a?(MLX::NN::Embedding) && keys.any? { |k| full_key.end_with?(k) || full_key.include?(k) }
-          lora = LoRAEmbedding.from_base(value, r: rank, scale: scale, dropout: dropout)
-          mod.state[key] = lora
-        elsif value.is_a?(MLX::NN::Module)
-          _apply_lora_to_module(value, full_key, keys, rank: rank, scale: scale, dropout: dropout)
+            LoRASwitchLinear
+          end
+          if !use_dora && layer.respond_to?(:to_lora)
+            replacements[name] = layer.to_lora(**options)
+          elsif adapter
+            replacements[name] = adapter.from_base(layer, **options)
+          end
         end
+        root.update_modules(MLX::Utils.tree_unflatten(replacements)) unless replacements.empty?
       end
+      model
     end
-    module_function :_apply_lora_to_module
+
+    def linear_to_lora_layers(model, num_layers, config, use_dora: false)
+      apply_lora_layers(model, num_layers: num_layers, config: config, use_dora: use_dora)
+    end
+
+    def load_adapters(model, path) = LoadUtils.load_adapters(model, path)
+
+    def remove_lora_layers(model)
+      replace_adapters(model) { |layer| layer["linear"] || layer["embedding"] }
+    end
+
+    def fuse_adapters(model, dequantize: false)
+      replace_adapters(model) { |layer| layer.fuse(dequantize: dequantize) }
+    end
+
+    def replace_adapters(model)
+      replacements = {}
+      model.named_modules.each do |name, layer|
+        next unless layer.is_a?(Adapter)
+        return yield(layer) if name.empty?
+
+        replacements[name] = yield(layer)
+      end
+      model.update_modules(MLX::Utils.tree_unflatten(replacements)) unless replacements.empty?
+      model
+    end
+    private_class_method :replace_adapters
   end
 end

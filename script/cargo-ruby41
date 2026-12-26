@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Ruby 4.1 removed rb_matchext_struct and changed the layout of rb_data_type_t.
+# These source gems pin Rust crates that predate those changes. Update the two
+# binding crates in the unpacked Cargo workspace before building the extension.
+case "${1:-}:$PWD" in
+  rustc:*/tokenizers-0.6.[34]/ext/tokenizers|rustc:*/tokenizers-0.7.0/ext/tokenizers|\
+  rustc:*/safetensors-0.2.2/ext/safetensors|rustc:*/safetensors-0.3.0/ext/safetensors)
+    cargo update -p rb-sys --precise 0.9.130
+    cargo update -p magnus --precise 0.8.5
+    ;;
+esac
+exec cargo "$@"

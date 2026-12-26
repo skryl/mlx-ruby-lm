@@ -1,3 +1,8 @@
+# frozen_string_literal: true
+
+require_relative "../model_args"
+require_relative "../models"
+require_relative "base"
 require_relative "rope_utils"
 require_relative "switch_layers"
 
@@ -19,6 +24,7 @@ module MlxLm
         field :num_local_experts, default: 16
         field :num_experts_per_tok, default: 2
         field :rope_theta, default: 10_000.0
+        field :router_jitter_noise, default: 0.01
       end
 
       class Attention < MLX::NN::Module
@@ -36,7 +42,11 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: true)
           self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: true)
 
-          scaling = args.rope_scaling || {}
+          scaling = args.rope_scaling
+          unless scaling
+            self.rope = MLX::NN::RoPE.new(@head_dim, base: args.rope_theta)
+            return
+          end
           self.rope = SuScaledRoPE.new(
             @head_dim,
             base: args.rope_theta,
@@ -50,8 +60,7 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
-          b, l, _d = x.shape
+          b, l, = x.shape
 
           queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
           keys = k_proj.call(x).reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
@@ -66,7 +75,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -81,6 +90,26 @@ module MlxLm
         end
       end
 
+      # SparseMixer normalizes around each successive maximum independently.
+      # Previously selected experts are excluded from all subsequent bands.
+      def self.sparsemixer(gates, top_k:, jitter_eps:)
+        mx = MLX::Core
+        masked = gates
+        indices = []
+        scores = []
+        top_k.times do
+          top = masked.max(axis: -1, keepdims: true)
+          index = mx.stop_gradient(mx.argmax(masked, axis: -1, keepdims: true))
+          factor = mx.maximum(gates.abs, top)
+          band = mx.where((top - gates) / factor > 2 * jitter_eps, -Float::INFINITY, masked)
+          band = mx.softmax(band, axis: -1, precise: true)
+          scores << mx.take_along_axis(band, index, -1)
+          indices << index
+          masked = mx.put_along_axis(masked, index, mx.array(-Float::INFINITY, masked.dtype), -1)
+        end
+        [mx.concatenate(indices, -1), mx.concatenate(scores, -1)]
+      end
+
       class PhiMoESparseMoeBlock < MLX::NN::Module
         def initialize(args)
           super()
@@ -89,6 +118,10 @@ module MlxLm
           @ffn_dim = args.intermediate_size
           @num_experts = args.num_local_experts
           @top_k = args.num_experts_per_tok
+          @jitter_eps = args.router_jitter_noise
+          if @top_k > @num_experts
+            raise ArgumentError, "num_experts_per_tok (#{@top_k}) exceeds num_local_experts (#{@num_experts})"
+          end
 
           self.gate = MLX::NN::Linear.new(@hidden_dim, @num_experts, bias: false)
           self.switch_mlp = SwitchLayers::SwitchGLU.new(@hidden_dim, @ffn_dim, @num_experts)
@@ -97,14 +130,7 @@ module MlxLm
         def call(x)
           mx = MLX::Core
 
-          k = [@top_k, @num_experts].min
-          gates = gate.call(x)
-          inds = mx.stop_gradient(mx.argpartition(gates * -1.0, k - 1, -1))
-          take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
-          scores = mx.take_along_axis(gates, inds, -1)
-          scores = mx.softmax(scores.astype(mx.float32), -1).astype(gates.dtype)
-
+          inds, scores = PhiMoe.sparsemixer(gate.call(x), top_k: @top_k, jitter_eps: @jitter_eps)
           y = switch_mlp.call(x, inds)
           mx.sum(y * mx.expand_dims(scores, -1), -2)
         end
@@ -132,6 +158,8 @@ module MlxLm
         end
       end
 
+      PhiMoEDecoderLayer = DecoderLayer
+
       class PhiMoEModel < MLX::NN::Module
         def initialize(args)
           super()
@@ -144,8 +172,7 @@ module MlxLm
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, layer_idx|
             h = layer.call(h, mask: mask, cache: layer_cache[layer_idx])
@@ -156,6 +183,8 @@ module MlxLm
       end
 
       class Model < MLX::NN::Module
+        attr_reader :args
+
         def initialize(args)
           super()
           @args = args

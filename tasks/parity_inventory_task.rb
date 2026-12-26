@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require "json"
+require "open3"
 require "pathname"
+require_relative "../test/model_coverage"
 
 class ParityInventoryTask
   ROOT = Pathname.new(__dir__).join("..").expand_path
@@ -24,10 +26,7 @@ class ParityInventoryTask
     switch_layers.py
   ].freeze
 
-  RB_INFRA_FILES = %w[
-    cache.rb
-    switch_layers.rb
-  ].freeze
+  RB_INFRA_FILES = PY_INFRA_FILES.map { |name| name.sub(/\.py\z/, ".rb") }.freeze
 
   def self.run!(check: false, output: DEFAULT_OUTPUT)
     output_path = resolve_output(output)
@@ -79,6 +78,46 @@ class ParityInventoryTask
       remappings
     end
 
+    def release_metadata
+      repo = ROOT.join("mlx-lm")
+      revision, status = Open3.capture2("git", "-C", repo.to_s, "rev-parse", "HEAD")
+      raise "Initialize the mlx-lm submodule before checking parity" unless status.success?
+
+      # The upstream loader is the source of truth. Obtain its literal
+      # mappings without importing MLX or optional model dependencies.
+      script = <<~PYTHON
+        import ast, json, sys
+        from pathlib import Path
+        values = {}
+        for node in ast.parse(Path(sys.argv[1]).read_text()).body:
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                key = node.targets[0].id
+                if key in ("MODEL_REMAPPING", "MODEL_ARCHITECTURE_REMAPPING"):
+                    values[key] = ast.literal_eval(node.value)
+        print(json.dumps({
+            "aliases": values["MODEL_REMAPPING"],
+            "overrides": [[*key, value] for key, value in values["MODEL_ARCHITECTURE_REMAPPING"].items()],
+        }))
+      PYTHON
+      text, status = Open3.capture2("python3", "-c", script, repo.join("mlx_lm", "utils.py").to_s)
+      raise "Unable to read Python model aliases" unless status.success?
+
+      JSON.parse(text).merge("release" => ModelCoverage::RELEASE, "revision" => revision.strip)
+    end
+
+    def main_metadata
+      dir = ROOT.join("test", "fixtures", "main_models")
+      upstream = JSON.parse(dir.join("inventory.json").read)
+      raise "Unexpected reference commit" unless upstream.fetch("source") == ModelCoverage::MAIN_SHA
+
+      ModelCoverage::ADDITIONS.each do |name|
+        reference = JSON.parse(dir.join("#{name}.reference.json").read)
+        raise "Unexpected #{name} reference commit" unless reference.fetch("upstream") == ModelCoverage::MAIN_SHA
+        raise "Missing #{name} reference checkpoint" unless dir.join("#{name}.safetensors").size?
+      end
+      upstream
+    end
+
     def build_snapshot
       py_all = model_files(PY_MODELS_DIR, "py")
       py_arch = py_all - PY_INFRA_FILES
@@ -89,21 +128,39 @@ class ParityInventoryTask
       rb_arch_keys = rb_arch.map { |name| name.sub(/\.rb\z/, "") }
       rb_registered = parse_registered_model_keys
       remappings = parse_remappings
+      release = release_metadata
+      main = main_metadata
+      entries = ModelCoverage.entries
+      missing_tests = rb_registered.reject do |name|
+        entries.key?(name) && ROOT.join(entries.fetch(name).fetch("numerical_test")).file?
+      end
+      missing_aliases = release.fetch("aliases").reject { |key, target| remappings[key] == target }
       missing_architecture_files = (py_arch_keys - rb_registered).sort
       extra_registered_model_keys = (rb_registered - py_arch_keys).sort
+      normalized = (rb_registered + remappings.keys).map { |key| key.downcase.tr("-", "_") }
+      missing_main_names = (main.fetch("packages") + main.fetch("aliases").keys - normalized).sort
 
       {
-        "inventory_version" => 1,
+        "inventory_version" => 2,
         "source_paths" => {
           "python_models_dir" => "mlx-lm/mlx_lm/models",
           "ruby_models_dir" => "lib/mlx_lm/models",
           "ruby_registry_file" => "lib/mlx_lm/models.rb"
         },
         "python" => {
+          **release,
           "model_files_total" => py_all.length,
           "shared_infra_files" => PY_INFRA_FILES,
           "architecture_files_total" => py_arch.length,
           "architecture_files" => py_arch
+        },
+        "post_release" => {
+          "revision" => main.fetch("source"),
+          "inventory" => "test/fixtures/main_models/inventory.json",
+          "package_count" => main.fetch("packages").length,
+          "alias_count" => main.fetch("aliases").length,
+          "additional_models" => ModelCoverage::ADDITIONS,
+          "preserved_release_classes" => (main.fetch("aliases").keys & rb_registered).sort
         },
         "ruby" => {
           "model_files_total" => rb_all.length,
@@ -121,8 +178,15 @@ class ParityInventoryTask
           "missing_architecture_file_count" => missing_architecture_files.length,
           "missing_architecture_files" => missing_architecture_files,
           "extra_registered_model_keys_count" => extra_registered_model_keys.length,
-          "extra_registered_model_keys" => extra_registered_model_keys
-        }
+          "extra_registered_model_keys" => extra_registered_model_keys,
+          "missing_release_aliases" => missing_aliases,
+          "missing_main_names" => missing_main_names,
+          "missing_numerical_tests" => missing_tests,
+          "numerical_model_count" => entries.length,
+          "registry_test" => "test/parity/model_registry_test.rb",
+          "strict_reload_test" => "test/parity/model_checkpoint_round_trip_test.rb"
+        },
+        "numerical_coverage" => entries
       }
     end
 
@@ -138,6 +202,13 @@ class ParityInventoryTask
       end
 
       current = JSON.parse(output.read)
+      parity = snapshot.fetch("parity")
+      gaps = %w[missing_architecture_files missing_release_aliases missing_main_names missing_numerical_tests]
+      unless gaps.all? { |key| parity.fetch(key).empty? } &&
+             parity.fetch("extra_registered_model_keys") == ModelCoverage::ADDITIONS
+        warn "Model coverage gaps: #{parity.inspect}"
+        return false
+      end
       if current == snapshot
         puts "parity inventory snapshot is up-to-date"
         true

@@ -1,4 +1,8 @@
-require_relative "cache"
+# frozen_string_literal: true
+
+require_relative "shared/decoder"
+require_relative "shared/distributed"
+require_relative "activations"
 require_relative "rope_utils"
 require_relative "switch_layers"
 
@@ -30,13 +34,31 @@ module MlxLm
         end
       end
 
+      SwiGLU = Activations::SwigluOAI
+
+      def self.mlx_topk(values, k, axis = -1)
+        mx = MLX::Core
+        partition = mx.argpartition(values, -k, axis)
+        indices = if axis == -1
+          partition[:ellipsis, -k..]
+        else
+          width = values.shape[axis]
+          mx.take(partition, mx.arange(width - k, width), axis)
+        end
+        indices = mx.stop_gradient(indices)
+        [mx.take_along_axis(values, indices, axis), indices]
+      end
+
       class AttentionBlock < MLX::NN::Module
+        attr_reader :num_attention_heads, :num_key_value_heads
+
         def initialize(config)
           super()
           @head_dim = config.head_dim
           @num_attention_heads = config.num_attention_heads
           @num_key_value_heads = config.num_key_value_heads
           @sm_scale = 1.0 / Math.sqrt(@head_dim)
+          self.sinks = MLX::Core.zeros([@num_attention_heads])
 
           self.q_proj = MLX::NN::Linear.new(
             config.hidden_size,
@@ -68,8 +90,7 @@ module MlxLm
         end
 
         def call(x, mask:, cache: nil)
-          mx = MLX::Core
-          b, l, _d = x.shape
+          b, l, = x.shape
 
           q = q_proj.call(x).reshape([b, l, @num_attention_heads, @head_dim]).transpose([0, 2, 1, 3])
           k = k_proj.call(x).reshape([b, l, @num_key_value_heads, @head_dim]).transpose([0, 2, 1, 3])
@@ -84,13 +105,29 @@ module MlxLm
             k = rope.call(k)
           end
 
-          out = mx.scaled_dot_product_attention(q, k, v, @sm_scale, mask)
+          out = Models.scaled_dot_product_attention(q, k, v, cache: cache, scale: @sm_scale, mask: mask, sinks: sinks)
           out = out.transpose([0, 2, 1, 3]).reshape([b, l, @num_attention_heads * @head_dim])
           o_proj.call(out)
+        end
+
+        def shard(group)
+          unless (@num_attention_heads % group.size).zero? && (@num_key_value_heads % group.size).zero?
+            raise ArgumentError, "attention and KV heads must be divisible by the group size"
+          end
+          %i[q_proj k_proj v_proj].each do |key|
+            self[key] = MLX::NN.shard_linear(self[key], "all-to-sharded", group: group)
+          end
+          self.o_proj = MLX::NN.shard_linear(o_proj, "sharded-to-all", group: group)
+          @num_attention_heads /= group.size
+          @num_key_value_heads /= group.size
+          start = group.rank * @num_attention_heads
+          self.sinks = sinks[start...(start + @num_attention_heads)]
         end
       end
 
       class MLPBlock < MLX::NN::Module
+        attr_accessor :sharding_group
+
         def initialize(config)
           super()
           @num_local_experts = config.num_local_experts
@@ -100,6 +137,7 @@ module MlxLm
             config.hidden_size,
             config.intermediate_size,
             @num_local_experts,
+            activation: Activations::SwigluOAI.new,
             bias: true
           )
           self.router = MLX::NN::Linear.new(
@@ -112,106 +150,24 @@ module MlxLm
         def call(x)
           mx = MLX::Core
 
-          gates = router.call(x)
+          x = MLX::NN.sum_gradients(@sharding_group).call(x) if @sharding_group
           k = [@num_experts_per_tok, @num_local_experts].min
-          inds = mx.stop_gradient(mx.argpartition(gates * -1.0, k - 1, -1))
-          take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
-          expert_weights = mx.take_along_axis(gates, inds, -1)
-          expert_weights = mx.softmax(expert_weights.astype(mx.float32), -1).astype(expert_weights.dtype)
-
-          x = experts.call(x, inds)
-          x = x * mx.expand_dims(expert_weights, -1)
-          mx.sum(x, -2)
+          logits, indices = GptOss.mlx_topk(router.call(x), k)
+          scores = mx.softmax(logits, axis: -1, precise: true)
+          out = (experts.call(x, indices) * mx.expand_dims(scores, -1)).sum(-2)
+          @sharding_group ? mx.all_sum(out, group: @sharding_group) : out
         end
       end
 
-      class TransformerBlock < MLX::NN::Module
+      class TransformerBlock < Shared::PreNormBlock
         def initialize(config)
-          super()
-          self.self_attn = AttentionBlock.new(config)
-          self.mlp = MLPBlock.new(config)
-          self.input_layernorm = MLX::NN::RMSNorm.new(config.hidden_size, eps: config.rms_norm_eps)
-          self.post_attention_layernorm = MLX::NN::RMSNorm.new(config.hidden_size, eps: config.rms_norm_eps)
-        end
-
-        def call(x, mask:, cache: nil)
-          h = x + self_attn.call(input_layernorm.call(x), mask: mask, cache: cache)
-          h + mlp.call(post_attention_layernorm.call(h))
+          super(config, AttentionBlock.new(config), MLPBlock.new(config))
         end
       end
 
-      class GptOssMoeModel < MLX::NN::Module
-        attr_reader :layer_types
-
+      class GptOssMoeModel < Shared::MixedDecoder
         def initialize(args)
-          super()
-          @window_size = args.sliding_window
-          @layer_types = args.layer_types
-
-          self.embed_tokens = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
-          self.norm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
-          self.layers = Array.new(args.num_hidden_layers) { TransformerBlock.new(args) }
-
-          @swa_idx = @layer_types.index("sliding_attention") || 0
-          @ga_idx = @layer_types.index("full_attention") || 0
-        end
-
-        def call(inputs, cache: nil, input_embeddings: nil)
-          x = input_embeddings || embed_tokens.call(inputs)
-          layer_cache = cache || [nil] * layers.length
-
-          full_mask = _create_attention_mask(x, layer_cache[@ga_idx])
-          swa_mask = _create_attention_mask(
-            x,
-            layer_cache[@swa_idx],
-            window_size: @window_size
-          )
-
-          layers.each_with_index do |layer, i|
-            layer_type = @layer_types[i]
-            mask = layer_type == "full_attention" ? full_mask : swa_mask
-            x = layer.call(x, mask: mask, cache: layer_cache[i])
-          end
-
-          norm.call(x)
-        end
-
-        private
-
-        def _create_attention_mask(h, cache = nil, window_size: nil)
-          n = h.shape[1]
-          if cache && cache.respond_to?(:make_mask)
-            return cache.make_mask(n, window_size: window_size)
-          end
-
-          if window_size
-            offset = 0
-            if cache
-              offset = cache.offset
-              if cache.instance_variable_defined?(:@max_size)
-                max_size = cache.instance_variable_get(:@max_size)
-                offset = [max_size - 1, offset].min if max_size && max_size > 0
-              end
-            end
-            return _create_causal_mask(n, offset: offset, window_size: window_size) if offset + n > window_size
-          end
-
-          return nil if n == 1
-
-          "causal"
-        end
-
-        def _create_causal_mask(n, offset: 0, window_size: nil)
-          mx = MLX::Core
-          rinds = mx.arange(0, offset + n, 1, mx.int32).reshape([1, offset + n])
-          linds = mx.arange(offset, offset + n, 1, mx.int32).reshape([n, 1])
-
-          mask = mx.greater_equal(linds, rinds)
-          if window_size
-            mask = mx.logical_and(mask, mx.less(linds, mx.add(rinds, window_size)))
-          end
-          mask
+          super(args) { TransformerBlock.new(args) }
         end
       end
 
@@ -271,6 +227,23 @@ module MlxLm
           end
 
           result
+        end
+
+        def shard(group = nil)
+          group ||= MLX::Core.init
+          layers.each do |layer|
+            layer.self_attn.shard(group)
+            experts = layer.mlp.experts
+            Shared.shard_mlp(experts, group, in_place: true)
+            # The output bias is applied locally before the all-reduce.
+            experts.down_proj.bias = experts.down_proj.bias / group.size
+            layer.mlp.sharding_group = group
+          end
+          self
+        end
+
+        def quant_predicate
+          ->(path, _) { path.end_with?("router") ? {group_size: 64, bits: 8} : true }
         end
 
         def layers

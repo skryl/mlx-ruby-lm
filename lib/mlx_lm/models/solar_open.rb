@@ -1,4 +1,6 @@
-require_relative "deepseek"
+# frozen_string_literal: true
+
+require_relative "glm4_moe"
 
 module MlxLm
   module Models
@@ -33,45 +35,8 @@ module MlxLm
         field :topk_method, default: "noaux_tc"
       end
 
-      class Model < DeepSeek::Model
-        def initialize(args)
-          super(DeepSeek::ModelArgs.from_dict(_to_deepseek_config(args)))
-          self.model_type = args.model_type
-        end
-
-        def sanitize(weights)
-          sanitized = super(weights)
-          mpt_prefix = "model.layers.#{@args.num_hidden_layers}"
-          sanitized.reject do |k, _|
-            k == mpt_prefix || k.start_with?("#{mpt_prefix}.")
-          end
-        end
-
-        private
-
-        def _to_deepseek_config(args)
-          {
-            "model_type" => args.model_type,
-            "vocab_size" => args.vocab_size,
-            "hidden_size" => args.hidden_size,
-            "intermediate_size" => args.intermediate_size,
-            "moe_intermediate_size" => args.moe_intermediate_size,
-            "num_hidden_layers" => args.num_hidden_layers,
-            "num_attention_heads" => args.num_attention_heads,
-            "num_key_value_heads" => args.num_key_value_heads,
-            "n_shared_experts" => args.n_shared_experts,
-            "n_routed_experts" => args.n_routed_experts,
-            "num_experts_per_tok" => args.num_experts_per_tok,
-            "first_k_dense_replace" => args.first_k_dense_replace,
-            "moe_layer_freq" => 1,
-            "max_position_embeddings" => args.max_position_embeddings,
-            "rms_norm_eps" => args.rms_norm_eps,
-            "rope_theta" => args.rope_theta,
-            "rope_scaling" => args.rope_scaling,
-            "attention_bias" => args.attention_bias,
-          }
-        end
-      end
+      # Solar Open uses GLM-4 routing and partial rotary attention.
+      Model = Glm4Moe::Model
 
       Models.register("solar_open", Model, ModelArgs)
     end

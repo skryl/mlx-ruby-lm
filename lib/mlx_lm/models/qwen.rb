@@ -63,7 +63,7 @@ module MlxLm
             keys = rotary_emb.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @proj_size])
 
           c_proj.call(output)
@@ -131,8 +131,7 @@ module MlxLm
           x = wte.call(inputs)
           layer_cache = cache || [nil] * h.length
 
-          mask = nil
-          mask = "causal" if x.shape[1] > 1
+          mask = Models.create_attention_mask(x, layer_cache.first)
 
           h.each_with_index do |layer, i|
             x = layer.call(x, mask: mask, cache: layer_cache[i])

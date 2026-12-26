@@ -1,5 +1,8 @@
+# frozen_string_literal: true
+
 require_relative "activations"
 require_relative "cache"
+require_relative "shared/causal_conv"
 
 module MlxLm
   module Models
@@ -40,10 +43,10 @@ module MlxLm
           @use_bias = @bias if @use_bias.nil?
           @use_conv_bias = @conv_bias if @use_conv_bias.nil?
 
-          @time_step_rank = (@hidden_size.to_f / 16.0).ceil if @time_step_rank == "auto"
           @use_bcdt_rms = true if @model_type == "falcon_mamba"
 
           @hidden_size ||= 768
+          @time_step_rank = (@hidden_size.to_f / 16.0).ceil if @time_step_rank == "auto"
           @intermediate_size ||= 1536
           @state_size ||= 16
           @num_hidden_layers ||= 24
@@ -94,8 +97,8 @@ module MlxLm
             @intermediate_size,
             0
           )
-          self.a_log = mx.log(a)
-          self.d = mx.ones([@intermediate_size])
+          self.A_log = mx.log(a)
+          self.D = mx.ones([@intermediate_size])
 
           self.out_proj = MLX::NN::Linear.new(
             @intermediate_size,
@@ -104,23 +107,27 @@ module MlxLm
           )
         end
 
-        def call(x, cache)
-          if cache.nil?
-            conv_cache = nil
-            state_cache = nil
-          else
-            conv_cache = cache[0]
-            state_cache = cache[1]
+        def call(x, cache, mask: nil)
+          mx = MLX::Core
+          projected, gate = mx.split(in_proj.call(x), 2, -1)
+          conv_out = Shared.causal_conv(projected, conv1d, cache, 0, mask: mask)
+          hidden = MLX::NN.silu(conv_out)
+          decay = -mx.exp(self.A_log)
+          state = cache&.[](1)
+          outputs = Array.new(hidden.shape[1]) do |i|
+            y, next_state = ssm_step(hidden[:all, i], decay, state)
+            if mask
+              valid = mask[:all, i].reshape(-1, 1, 1)
+              next_state = mx.where(valid, next_state, state || mx.zeros_like(next_state))
+            end
+            state = next_state
+            y
           end
-
-          output, new_conv_cache, new_state_cache = _process_sequence(x, conv_cache, state_cache)
-
-          if cache.is_a?(MlxLm::ArraysCache)
-            cache[0] = new_conv_cache
-            cache[1] = new_state_cache
+          if cache
+            cache[1] = state
+            cache.advance(hidden.shape[1])
           end
-
-          output
+          out_proj.call(Activations.swiglu(gate, mx.stack(outputs, 1)))
         end
 
         def ssm_step(x, a, state = nil)
@@ -134,9 +141,9 @@ module MlxLm
           )
 
           if @use_bcdt_rms
-            delta = _rms_norm(delta, eps: @mixer_rms_eps)
-            b = _rms_norm(b, eps: @mixer_rms_eps)
-            c = _rms_norm(c, eps: @mixer_rms_eps)
+            delta = mx.rms_norm(delta, nil, @mixer_rms_eps)
+            b = mx.rms_norm(b, nil, @mixer_rms_eps)
+            c = mx.rms_norm(c, nil, @mixer_rms_eps)
           end
 
           delta = MLX::NN.softplus(dt_proj.call(delta))
@@ -147,69 +154,9 @@ module MlxLm
           end
 
           y = mx.squeeze(mx.matmul(new_state, mx.expand_dims(c, -1)), 2)
-          y = y + d * x
+          y = y + self.D * x
 
           [y, new_state]
-        end
-
-        private
-
-        def _process_sequence(x, conv_cache, state_cache)
-          mx = MLX::Core
-
-          xz = in_proj.call(x)
-          x_part, z = mx.split(xz, 2, -1)
-
-          if conv_cache.nil?
-            x_full = mx.pad(
-              x_part,
-              [
-                [0, 0],
-                [@conv_kernel_size - 1, 0],
-                [0, 0],
-              ]
-            )
-          else
-            x_full = mx.concatenate([conv_cache, x_part], 1)
-          end
-
-          conv_out = conv1d.call(x_full)
-
-          n_keep = @conv_kernel_size - 1
-          new_conv_cache = if n_keep > 0
-            split_at = x_full.shape[1] - n_keep
-            mx.split(x_full, [split_at], 1)[1]
-          else
-            mx.zeros([x_full.shape[0], 0, x_full.shape[2]], x_full.dtype)
-          end
-
-          x_part = MLX::NN.silu(conv_out)
-          a = mx.multiply(-1.0, mx.exp(a_log))
-
-          current_state = state_cache
-          ys = []
-          x_part.shape[1].times do |t|
-            x_t = _slice_step(x_part, t)
-            y_t, current_state = ssm_step(x_t, a, current_state)
-            ys << y_t
-          end
-
-          y = mx.stack(ys, 1)
-          out = out_proj.call(Activations.swiglu(z, y))
-
-          [out, new_conv_cache, current_state]
-        end
-
-        def _slice_step(array, idx)
-          mx = MLX::Core
-          tail = idx.zero? ? array : mx.split(array, [idx], 1)[1]
-          mx.squeeze(mx.split(tail, [1], 1)[0], 1)
-        end
-
-        def _rms_norm(x, eps:)
-          mx = MLX::Core
-          variance = mx.mean(mx.square(x), -1, true)
-          x * mx.rsqrt(variance + eps)
         end
       end
 
@@ -220,8 +167,8 @@ module MlxLm
           self.norm = MLX::NN::RMSNorm.new(args.hidden_size)
         end
 
-        def call(x, cache)
-          mixer.call(norm.call(x), cache) + x
+        def call(x, cache, mask: nil)
+          mixer.call(norm.call(x), cache, mask: mask) + x
         end
       end
 
@@ -236,9 +183,10 @@ module MlxLm
         def call(x, cache)
           hidden = embeddings.call(x)
           layer_cache = cache || [nil] * layers.length
+          mask = Models.create_ssm_mask(hidden, layer_cache.first)
 
           layers.each_with_index do |layer, i|
-            hidden = layer.call(hidden, layer_cache[i])
+            hidden = layer.call(hidden, layer_cache[i], mask: mask)
           end
 
           norm_f.call(hidden)
@@ -279,6 +227,9 @@ module MlxLm
             if name.include?("conv1d.weight") && _transpose_conv_weight?(param)
               current = MLX::Core.swapaxes(param, 1, 2)
             end
+            # Older Ruby conversions used lower-case names for these two state parameters.
+            name = name.delete_suffix("a_log") + "A_log" if name.end_with?(".mixer.a_log")
+            name = name.delete_suffix("d") + "D" if name.end_with?(".mixer.d")
             sanitized[name] = current
           end
           sanitized

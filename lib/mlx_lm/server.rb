@@ -1,35 +1,10 @@
+# frozen_string_literal: true
+
 require "json"
 require "securerandom"
 
 module MlxLm
   module Server
-    # Request schema for POST /v1/chat/completions
-    class ChatCompletionRequest
-      attr_reader :model, :messages, :max_tokens, :temperature, :top_p, :stream, :stop
-
-      def self.from_hash(h)
-        new(
-          model: h["model"],
-          messages: h["messages"] || [],
-          max_tokens: h["max_tokens"] || 256,
-          temperature: h["temperature"] || 0.0,
-          top_p: h["top_p"] || 1.0,
-          stream: h.fetch("stream", false),
-          stop: h["stop"]
-        )
-      end
-
-      def initialize(model:, messages:, max_tokens: 256, temperature: 0.0, top_p: 1.0, stream: false, stop: nil)
-        @model = model
-        @messages = messages
-        @max_tokens = max_tokens
-        @temperature = temperature
-        @top_p = top_p
-        @stream = stream
-        @stop = stop
-      end
-    end
-
     # Response schema for non-streaming chat completion
     class ChatCompletionResponse
       def initialize(model:, content:, prompt_tokens:, completion_tokens:, finish_reason: "stop")
@@ -73,12 +48,12 @@ module MlxLm
 
     # Streaming chunk response
     class ChatCompletionChunk
-      def initialize(model:, content:, finish_reason: nil)
+      def initialize(model:, content:, finish_reason: nil, id: nil, created: nil)
         @model = model
         @content = content
         @finish_reason = finish_reason
-        @id = "chatcmpl-#{SecureRandom.hex(12)}"
-        @created = Time.now.to_i
+        @id = id || "chatcmpl-#{SecureRandom.hex(12)}"
+        @created = created || Time.now.to_i
       end
 
       def to_hash
@@ -161,6 +136,8 @@ module MlxLm
 
     class LRUPromptCache
       def initialize(max_entries: 128)
+        raise ArgumentError, "max_entries must be non-negative" if max_entries.negative?
+
         @max_entries = max_entries
         @store = {}
         @lru = []
@@ -254,20 +231,6 @@ module MlxLm
       keyword_init: true
     )
 
-    class CompletionRequest < ChatCompletionRequest
-      def self.from_hash(h)
-        new(
-          model: h["model"],
-          messages: h["messages"] || [],
-          max_tokens: h["max_tokens"] || 256,
-          temperature: h["temperature"] || 0.0,
-          top_p: h["top_p"] || 1.0,
-          stream: h.fetch("stream", false),
-          stop: h["stop"]
-        )
-      end
-    end
-
     GenerationContext = Struct.new(
       :model,
       :tokenizer,
@@ -279,9 +242,6 @@ module MlxLm
       :time_budget,
       keyword_init: true
     )
-
-    class Response < ChatCompletionResponse
-    end
 
     class TimeBudget
       def initialize(seconds: nil, deadline: nil)
@@ -311,120 +271,9 @@ module MlxLm
         @cache[model_path] ||= @loader.call(model_path)
       end
     end
-
-    class ResponseGenerator
-      def initialize(model_provider: ModelProvider.new)
-        @model_provider = model_provider
-      end
-
-      def generate(request, model_path:)
-        model, tokenizer = @model_provider.load(model_path)
-        prompt = ChatTemplate.apply(request.messages)
-        sampler = SampleUtils.make_sampler(temp: request.temperature, top_p: request.top_p)
-        text = Generate.generate(model, tokenizer, prompt, max_tokens: request.max_tokens, sampler: sampler)
-        Response.new(
-          model: request.model,
-          content: text,
-          prompt_tokens: prompt.length,
-          completion_tokens: text.length,
-          finish_reason: "stop"
-        )
-      end
-
-      def stream(request, model_path:)
-        model, tokenizer = @model_provider.load(model_path)
-        prompt = ChatTemplate.apply(request.messages)
-        sampler = SampleUtils.make_sampler(temp: request.temperature, top_p: request.top_p)
-        Generate.stream_generate(model, tokenizer, prompt, max_tokens: request.max_tokens, sampler: sampler)
-      end
-    end
-
-    class APIHandler
-      def initialize(response_generator: ResponseGenerator.new)
-        @response_generator = response_generator
-      end
-
-      def parse_request(payload)
-        CompletionRequest.from_hash(payload)
-      end
-
-      def handle_chat_completion(payload, model_path:)
-        request = parse_request(payload)
-        if request.stream
-          stream = @response_generator.stream(request, model_path: model_path)
-          Enumerator.new do |yielder|
-            stream.each do |resp|
-              chunk = ChatCompletionChunk.new(
-                model: request.model,
-                content: resp.text,
-                finish_reason: resp.finish_reason
-              )
-              yielder << chunk.to_sse
-            end
-            yielder << "data: [DONE]\n\n"
-          end
-        else
-          @response_generator.generate(request, model_path: model_path).to_hash
-        end
-      end
-    end
-
-    module_function
-
-    def start(model_path:, host: "127.0.0.1", port: 8080)
-      require "webrick"
-
-      model, tokenizer = LoadUtils.load(model_path)
-
-      server = WEBrick::HTTPServer.new(Port: port, BindAddress: host)
-
-      server.mount_proc "/v1/models" do |req, res|
-        res["Content-Type"] = "application/json"
-        resp = ModelsListResponse.new(models: [model_path])
-        res.body = resp.to_json
-      end
-
-      server.mount_proc "/v1/chat/completions" do |req, res|
-        body = JSON.parse(req.body)
-        chat_req = ChatCompletionRequest.from_hash(body)
-
-        prompt = ChatTemplate.apply(chat_req.messages)
-        sampler = SampleUtils.make_sampler(temp: chat_req.temperature, top_p: chat_req.top_p)
-
-        if chat_req.stream
-          res["Content-Type"] = "text/event-stream"
-          res["Cache-Control"] = "no-cache"
-
-          res.body = Enumerator.new { |yielder|
-            Generate.stream_generate(model, tokenizer, prompt,
-              max_tokens: chat_req.max_tokens, sampler: sampler).each do |resp|
-              chunk = ChatCompletionChunk.new(
-                model: chat_req.model,
-                content: resp.text,
-                finish_reason: resp.finish_reason
-              )
-              yielder << chunk.to_sse
-            end
-            yielder << "data: [DONE]\n\n"
-          }
-        else
-          text = Generate.generate(model, tokenizer, prompt,
-            max_tokens: chat_req.max_tokens, sampler: sampler)
-
-          res["Content-Type"] = "application/json"
-          resp = ChatCompletionResponse.new(
-            model: chat_req.model,
-            content: text,
-            prompt_tokens: prompt.length,
-            completion_tokens: text.length,
-            finish_reason: "stop"
-          )
-          res.body = resp.to_json
-        end
-      end
-
-      trap("INT") { server.shutdown }
-      server.start
-    end
   end
 end
+
+require_relative "server/request"
+require_relative "server/generator"
+require_relative "server/http"

@@ -28,6 +28,7 @@ class Olmo3Gpt2BigcodeNemotronApertusYoutuErnieBaichuanTest < Minitest::Test
       "num_key_value_heads" => 1,
       "intermediate_size" => 32,
       "vocab_size" => 64,
+      "rope_theta" => 10_000.0,
     }
   end
 end

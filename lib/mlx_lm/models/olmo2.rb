@@ -1,3 +1,7 @@
+# frozen_string_literal: true
+
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module OLMo2
@@ -41,28 +45,21 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: bias)
           self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: bias)
 
-          # OLMo2: Q and K normalization
-          self.q_norm = MLX::NN::RMSNorm.new(@head_dim, eps: args.rms_norm_eps)
-          self.k_norm = MLX::NN::RMSNorm.new(@head_dim, eps: args.rms_norm_eps)
-
-          self.rope = MLX::NN::RoPE.new(
-            @head_dim,
-            traditional: args.rope_traditional,
-            base: args.rope_theta
+          # OLMo normalizes each full projection before splitting the heads.
+          self.q_norm = MLX::NN::RMSNorm.new(@n_heads * @head_dim, eps: args.rms_norm_eps)
+          self.k_norm = MLX::NN::RMSNorm.new(@n_kv_heads * @head_dim, eps: args.rms_norm_eps)
+          self.rope = Models.initialize_rope(
+            @head_dim, args.rope_theta, args.rope_traditional, args.rope_scaling,
+            max_position_embeddings: args.max_position_embeddings
           )
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
-          queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
-          keys = k_proj.call(x).reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
+          queries = q_norm.call(q_proj.call(x)).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
+          keys = k_norm.call(k_proj.call(x)).reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
           values = v_proj.call(x).reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
-
-          # Apply Q/K normalization
-          queries = q_norm.call(queries)
-          keys = k_norm.call(keys)
 
           if cache
             queries = rope.call(queries, offset: cache.offset)
@@ -73,7 +70,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -97,24 +94,22 @@ module MlxLm
           super()
           self.self_attn = Attention.new(args)
           self.mlp = MLP.new(args.hidden_size, args.intermediate_size, bias: args.mlp_bias)
-          self.input_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
+          self.post_feedforward_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
           self.post_attention_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
         end
 
         def call(x, mask: nil, cache: nil)
-          r = self_attn.call(input_layernorm.call(x), mask: mask, cache: cache)
-          h = x + r
-          r = mlp.call(post_attention_layernorm.call(h))
-          h + r
+          h = x + post_attention_layernorm.call(self_attn.call(x, mask: mask, cache: cache))
+          h + post_feedforward_layernorm.call(mlp.call(h))
         end
       end
 
       class OLMo2Model < MLX::NN::Module
-        def initialize(args)
+        def initialize(args, block_class: TransformerBlock)
           super()
           @args = args
           self.embed_tokens = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
-          self.layers = Array.new(args.num_hidden_layers) { TransformerBlock.new(args) }
+          self.layers = Array.new(args.num_hidden_layers) { block_class.new(args) }
           self.norm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
         end
 
@@ -122,8 +117,7 @@ module MlxLm
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])
@@ -134,10 +128,11 @@ module MlxLm
       end
 
       class Model < MLX::NN::Module
-        def initialize(args)
+        def initialize(args, block_class: TransformerBlock)
           super()
           @args = args
-          self.model = OLMo2Model.new(args)
+          self.model_type = args.model_type
+          self.model = OLMo2Model.new(args, block_class: block_class)
           unless args.tie_word_embeddings
             self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)
           end

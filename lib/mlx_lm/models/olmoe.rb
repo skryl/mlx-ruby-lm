@@ -1,4 +1,7 @@
+# frozen_string_literal: true
+
 require_relative "olmo2"
+require_relative "shared/experts"
 
 module MlxLm
   module Models
@@ -10,7 +13,46 @@ module MlxLm
         field :norm_topk_prob, default: false
       end
 
+      class OlmoeSparseMoeBlock < MLX::NN::Module
+        def initialize(args)
+          super()
+          @top_k = args.num_experts_per_tok
+          @normalize = args.norm_topk_prob
+          self.gate = MLX::NN::Linear.new(args.hidden_size, args.num_experts, bias: false)
+          self.switch_mlp = SwitchLayers::SwitchGLU.new(
+            args.hidden_size, args.intermediate_size, args.num_experts, bias: args.mlp_bias
+          )
+        end
+
+        def call(x)
+          hidden = x.reshape(-1, x.shape.last)
+          weights = MLX::Core.softmax(gate.call(hidden), axis: -1, precise: true)
+          indices, scores = Shared::Experts.select(weights, @top_k, normalize: @normalize, epsilon: 0.0)
+          experts = switch_mlp.call(hidden, indices)
+          (experts * MLX::Core.expand_dims(scores, -1)).sum(axis: -2).reshape(x.shape)
+        end
+      end
+
+      class TransformerBlock < MLX::NN::Module
+        def initialize(args)
+          super()
+          self.self_attn = OLMo2::Attention.new(args)
+          self.mlp = OlmoeSparseMoeBlock.new(args)
+          self.input_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
+          self.post_attention_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
+        end
+
+        def call(x, mask: nil, cache: nil)
+          h = x + self_attn.call(input_layernorm.call(x), mask: mask, cache: cache)
+          h + mlp.call(post_attention_layernorm.call(h))
+        end
+      end
+
       class Model < OLMo2::Model
+        def initialize(args)
+          super(args, block_class: TransformerBlock)
+        end
+
         def sanitize(weights)
           result = super(weights)
           rewrite_expert_weights(result)

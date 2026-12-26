@@ -68,12 +68,8 @@ module MlxLm
           keys, values = cache.update_and_fetch(keys, values) if cache
 
           sdpa_type = queries.dtype == mx.float16 ? mx.float32 : queries.dtype
-          output = mx.scaled_dot_product_attention(
-            queries.astype(sdpa_type),
-            keys,
-            values,
-            @scale,
-            mask
+          output = Models.scaled_dot_product_attention(
+            queries.astype(sdpa_type), keys, values, cache: cache, scale: @scale, mask: mask
           ).astype(queries.dtype)
 
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
@@ -186,6 +182,7 @@ module MlxLm
       class Model < MLX::NN::Module
         def initialize(args)
           super()
+          self.model_type = args.model_type
           @args = args
           self.model = Cohere2Model.new(args)
         end

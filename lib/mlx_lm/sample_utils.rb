@@ -1,159 +1,169 @@
+# frozen_string_literal: true
+
 module MlxLm
   module SampleUtils
     module_function
 
-    # Build a sampler callable (proc) from the given parameters.
-    # Returns a proc that takes logprobs (mx.array) and returns a token (mx.array).
-    def make_sampler(
-      temp: 0.0,
-      top_p: 0.0,
-      min_p: 0.0,
-      min_tokens_to_keep: 1,
-      top_k: 0
-    )
-      mx = MLX::Core
+    SAMPLER_KEYS = %i[temp top_p min_p min_tokens_to_keep top_k xtc_probability xtc_threshold].freeze
+    PROCESSOR_KEYS = %i[logit_bias repetition_penalty repetition_context_size presence_penalty presence_context_size
+                        frequency_penalty frequency_context_size].freeze
 
-      if temp == 0
-        return ->(x) { mx.argmax(x, -1) }
+    def generation_options(tokenizer, args)
+      MLX::Core::Random.seed(args[:seed]) if args[:seed]
+      options = args.slice(*SAMPLER_KEYS).compact
+      if options[:xtc_probability]&.positive?
+        options[:xtc_special_tokens] = tokenizer.eos_token_ids.to_a + tokenizer.encode("\\n", add_special_tokens: false)
       end
-
-      sampling_methods = []
-      if top_p > 0 && top_p < 1.0
-        sampling_methods << ->(x) { apply_top_p(x, top_p) }
-      end
-      if min_p != 0.0
-        sampling_methods << ->(x) { apply_min_p(x, min_p, min_tokens_to_keep) }
-      end
-      if top_k > 0
-        sampling_methods << ->(x) { apply_top_k(x, top_k) }
-      end
-
-      ->(logprobs) {
-        sampling_methods.each { |method| logprobs = method.call(logprobs) }
-        categorical_sampling(logprobs, temp)
-      }
+      {sampler: make_sampler(**options), logits_processors: make_logits_processors(**args.slice(*PROCESSOR_KEYS).compact)}
     end
 
-    def make_logits_processors(repetition_penalty: nil, repetition_context_size: 20)
+    def make_sampler(
+      temp: 0.0, top_p: 0.0, min_p: 0.0, min_tokens_to_keep: 1, top_k: 0,
+      xtc_probability: 0.0, xtc_threshold: 0.1, xtc_special_tokens: nil
+    )
+      raise ArgumentError, "Temperature must be non-negative" if temp.negative?
+      raise ArgumentError, "top_p must be in [0, 1]" unless top_p.between?(0, 1)
+      raise ArgumentError, "min_p must be in [0, 1]" unless min_p.between?(0, 1)
+      raise ArgumentError, "top_k must be a non-negative integer" unless top_k.is_a?(Integer) && top_k >= 0
+      return method(:greedy_sampler).to_proc if temp.zero?
+
+      filters = []
+      filters << ->(x) { apply_top_p(x, top_p) } if top_p.positive? && top_p < 1.0
+      filters << ->(x) { apply_min_p(x, min_p, min_tokens_to_keep) } unless min_p.zero?
+      if xtc_probability.positive?
+        filters << ->(x) { apply_xtc(x, xtc_probability, xtc_threshold, xtc_special_tokens) }
+      end
+      filters << ->(x) { apply_top_k(x, top_k) } if top_k.positive?
+      lambda do |logprobs|
+        filters.each { |filter| logprobs = filter.call(logprobs) }
+        categorical_sampling(logprobs, temp)
+      end
+    end
+
+    def make_logits_processors(
+      logit_bias: nil, repetition_penalty: nil, repetition_context_size: 20,
+      presence_penalty: nil, presence_context_size: 20, frequency_penalty: nil, frequency_context_size: 20
+    )
       processors = []
-      if repetition_penalty && repetition_penalty != 0.0
+      if logit_bias && !logit_bias.empty?
+        indices = MLX::Core.array(logit_bias.keys.map { |token| Integer(token) }, dtype: MLX::Core.int32)
+        values = MLX::Core.array(logit_bias.values)
+        processors << ->(_, logits) { logits.at[:ellipsis, indices].add(values) }
+      end
+      if repetition_penalty && !repetition_penalty.zero?
         processors << make_repetition_penalty(repetition_penalty, repetition_context_size)
       end
+      if presence_penalty && !presence_penalty.zero?
+        processors << make_presence_penalty(presence_penalty, presence_context_size)
+      end
+      if frequency_penalty && !frequency_penalty.zero?
+        processors << make_frequency_penalty(frequency_penalty, frequency_context_size)
+      end
       processors
+    end
+
+    def greedy_sampler(logprobs)
+      MLX::Core.argmax(logprobs, -1)
     end
 
     def apply_top_k(logprobs, top_k)
       mx = MLX::Core
       vocab_size = logprobs.shape[-1]
-      raise ArgumentError, "top_k must be in (0, #{vocab_size}]" unless top_k.is_a?(Integer) && top_k > 0 && top_k < vocab_size
-
-      neg_logprobs = mx.negative(logprobs)
-      mask_idx = mx.argpartition(neg_logprobs, top_k - 1, -1)
-      # Get indices after top_k (the ones to mask)
-      rest = mx.split(mask_idx, [top_k], -1)[1]
-      neg_inf = mx.array([-Float::INFINITY], dtype: logprobs.dtype)
-      mx.put_along_axis(logprobs, rest, neg_inf, -1)
+      unless top_k.is_a?(Integer) && top_k.positive? && top_k < vocab_size
+        raise ArgumentError, "top_k must be an integer in (0, #{vocab_size})"
+      end
+      rest = mx.argpartition(-logprobs, top_k - 1, -1)[:ellipsis, top_k..]
+      mx.put_along_axis(logprobs, rest, mx.array(-Float::INFINITY, dtype: logprobs.dtype), -1)
     end
 
     def apply_min_p(logprobs, min_p, min_tokens_to_keep = 1)
       mx = MLX::Core
-      raise ArgumentError, "min_p must be in [0, 1]" unless min_p >= 0 && min_p <= 1.0
-
-      # Sort indices in decreasing order
-      neg_logprobs = mx.negative(logprobs)
-      sorted_indices = mx.argsort(neg_logprobs, -1)
-      sorted_logprobs = mx.take_along_axis(logprobs, sorted_indices, -1)
-
-      # Top probability
-      top_logprobs = mx.split(sorted_logprobs, [1], -1)[0]
-
-      # Calculate the min_p threshold
-      scaled_min_p = top_logprobs + Math.log(min_p)
-
-      # Mask tokens below threshold
-      tokens_to_remove = mx.less(sorted_logprobs, scaled_min_p)
-
-      neg_inf = mx.array(-Float::INFINITY, dtype: sorted_logprobs.dtype)
-      selected_logprobs = mx.where(tokens_to_remove, neg_inf, sorted_logprobs)
-
-      # Restore the top min_tokens_to_keep tokens regardless
-      if min_tokens_to_keep > 0
-        top_sorted = mx.split(sorted_logprobs, [min_tokens_to_keep], -1)[0]
-        rest_selected = mx.split(selected_logprobs, [min_tokens_to_keep], -1)[1]
-        selected_logprobs = mx.concatenate([top_sorted, rest_selected], -1)
+      raise ArgumentError, "min_p must be in [0, 1]" unless min_p.between?(0, 1)
+      unless min_tokens_to_keep.is_a?(Integer) && min_tokens_to_keep.positive?
+        raise ArgumentError, "min_tokens_to_keep must be a positive integer"
       end
+      return logprobs if min_p.zero? || min_tokens_to_keep >= logprobs.shape[-1]
 
-      # Create inverse mapping to restore original order
-      inverse_indices = mx.put_along_axis(
-        mx.zeros_like(sorted_indices),
-        sorted_indices,
-        mx.arange(sorted_indices.shape[-1]).astype(sorted_indices.dtype),
-        -1
-      )
-
-      mx.take_along_axis(selected_logprobs, inverse_indices, -1)
+      threshold = mx.max(logprobs, axis: -1, keepdims: true) + Math.log(min_p)
+      remove = mx.less(logprobs, threshold)
+      if min_tokens_to_keep > 1
+        best = mx.argpartition(logprobs, -min_tokens_to_keep, -1)[:ellipsis, -min_tokens_to_keep..]
+        remove = mx.put_along_axis(remove, best, mx.array(false), -1)
+      end
+      mx.where(remove, -Float::INFINITY, logprobs)
     end
 
+    # Accumulate the mass of higher-ranked tokens in float32. The threshold
+    # keeps equal-probability tokens together even for unnormalized inputs.
     def apply_top_p(logprobs, top_p)
       mx = MLX::Core
-      probs = mx.exp(logprobs)
-      # sort in ascending order
-      sorted_indices = mx.argsort(logprobs, -1)
-      sorted_probs = mx.take_along_axis(probs, sorted_indices, -1)
+      raise ArgumentError, "top_p must be in (0, 1]" unless top_p.positive? && top_p <= 1.0
+      return logprobs if top_p == 1.0
 
-      cumulative_probs = mx.cumsum(sorted_probs, -1)
+      sorted = mx.sort(logprobs, axis: -1)
+      probs = mx.exp(sorted.astype(mx.float32))
+      above = mx.cumsum(probs, axis: -1, reverse: true, inclusive: false)
+      mass = above[:ellipsis, 0...1] + probs[:ellipsis, 0...1]
+      dropped = mx.sum(mx.greater_equal(above, mass * top_p), axis: -1, keepdims: true)
+      threshold = mx.take_along_axis(sorted, dropped, -1)
+      mx.where(mx.less(logprobs, threshold), -Float::INFINITY, logprobs)
+    end
 
-      # Rearrange cumulative probs back to original order
-      inverse_indices = mx.put_along_axis(
-        mx.zeros_like(sorted_indices),
-        sorted_indices,
-        mx.arange(sorted_indices.shape[-1]).astype(sorted_indices.dtype),
-        -1
-      )
-      cumulative_probs = mx.take_along_axis(cumulative_probs, inverse_indices, -1)
+    def apply_xtc(logits, xtc_probability, xtc_threshold, xtc_special_tokens = nil)
+      raise ArgumentError, "threshold must be in [0, 0.5]" unless xtc_threshold.between?(0, 0.5)
+      raise ArgumentError, "probability must be in [0, 1]" unless xtc_probability.between?(0, 1)
 
-      # select tokens with cumulative probs above threshold
-      threshold = mx.array(1.0 - top_p, dtype: cumulative_probs.dtype)
-      mask = mx.greater(cumulative_probs, threshold)
-      neg_inf = mx.array(-Float::INFINITY, dtype: logprobs.dtype)
-      mx.where(mask, logprobs, neg_inf)
+      mx = MLX::Core
+      probs = mx.softmax(logits, axis: -1)
+      eligible = mx.where(mx.greater(probs, xtc_threshold), probs, Float::INFINITY)
+      mask = mx.greater(probs, mx.min(eligible, axis: -1, keepdims: true))
+      mask[:ellipsis, xtc_special_tokens] = false if xtc_special_tokens && !xtc_special_tokens.empty?
+      mx.where(mx.greater(mx::Random.uniform(0, 1), xtc_probability), logits, mx.where(mask, -Float::INFINITY, logits))
     end
 
     def categorical_sampling(logits, temp)
-      mx = MLX::Core
-      mx.categorical(logits * (1.0 / temp))
+      MLX::Core::Random.categorical(logits * (1.0 / temp))
     end
 
     def make_repetition_penalty(penalty, context_size = 20)
-      mx = MLX::Core
-      raise ArgumentError, "penalty must be a non-negative float" unless penalty.is_a?(Numeric) && penalty >= 0
+      raise ArgumentError, "penalty must be a non-negative number" unless penalty.is_a?(Numeric) && penalty >= 0
 
-      ->(tokens, logits) {
-        if tokens && tokens.size > 0
-          recent = if tokens.is_a?(::Array)
-            tokens.last(context_size)
-          elsif tokens.respond_to?(:tolist)
-            tokens.tolist.last(context_size)
-          else
-            []
-          end
-          if recent.length > 0
-            token_indices = mx.array(recent, dtype: mx.int32)
-            n_tokens = recent.length
-            idx_2d = token_indices.reshape([1, n_tokens])
-            selected_logits = mx.take_along_axis(logits, idx_2d, -1)
-            zero = mx.array(0.0, dtype: selected_logits.dtype)
-            is_negative = mx.less(selected_logits, zero)
-            selected_logits = mx.where(
-              is_negative,
-              selected_logits * penalty,
-              selected_logits / penalty
-            )
-            logits = mx.put_along_axis(logits, idx_2d, selected_logits, -1)
-          end
-        end
-        logits
-      }
+      process_recent(context_size) do |logits, indices|
+        mx = MLX::Core
+        selected = mx.take_along_axis(logits, indices, -1)
+        selected = mx.where(mx.less(selected, 0.0), selected * penalty, selected / penalty)
+        mx.put_along_axis(logits, indices, selected, -1)
+      end
     end
+
+    def make_presence_penalty(penalty, context_size = 20)
+      process_recent(context_size) do |logits, indices|
+        mx = MLX::Core
+        selected = mx.take_along_axis(logits, indices, -1) - penalty
+        mx.put_along_axis(logits, indices, selected, -1)
+      end
+    end
+
+    def make_frequency_penalty(penalty, context_size = 20)
+      process_recent(context_size) do |logits, indices|
+        logits.at[:ellipsis, indices.reshape(-1)].subtract(penalty)
+      end
+    end
+
+    # Keep token history on device. The same 1D history can be used with
+    # either a single row or a batch of candidate logits.
+    def process_recent(context_size, &apply)
+      lambda do |tokens, logits|
+        next logits if tokens.nil? || tokens.size.zero?
+
+        mx = MLX::Core
+        tokens = mx.array(tokens, dtype: mx.int32) unless tokens.is_a?(mx::Array)
+        recent = tokens.reshape(-1)
+        recent = recent[-context_size..] if context_size&.positive? && context_size < recent.size
+        indices = recent.reshape([*Array.new(logits.ndim - 1, 1), -1])
+        apply.call(logits, indices)
+      end
+    end
+    private_class_method :process_recent
   end
 end

@@ -22,21 +22,27 @@ module MlxLm
           @scale = @head_dim**(-0.5)
 
           self.rope = MLX::NN::RoPE.new(rotary_dim, traditional: false)
-          self.wqkv = MLX::NN::Linear.new(dims, 3 * dims)
+          self.Wqkv = MLX::NN::Linear.new(dims, 3 * dims)
           self.out_proj = MLX::NN::Linear.new(dims, dims)
+        end
+
+        # Preserve the original Ruby reader. Python checkpoints use uppercase W.
+        def wqkv
+          self.Wqkv
         end
 
         def call(x, mask: nil, cache: nil)
           mx = MLX::Core
           b, l, d = x.shape
 
-          qkv = wqkv.call(x)
+          qkv = self.Wqkv.call(x)
           queries, keys, values = mx.split(qkv, [d, 2 * d], -1)
 
           queries = queries.reshape([b, l, @num_heads, @head_dim]).transpose([0, 2, 1, 3])
           keys = keys.reshape([b, l, @num_heads, @head_dim]).transpose([0, 2, 1, 3])
           values = values.reshape([b, l, @num_heads, @head_dim]).transpose([0, 2, 1, 3])
 
+          value_dtype = values.dtype
           if cache
             queries = rope.call(queries, offset: cache.offset)
             keys = rope.call(keys, offset: cache.offset)
@@ -47,7 +53,7 @@ module MlxLm
           end
 
           queries = queries.astype(mx.float32)
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask).astype(values.dtype)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask).astype(value_dtype)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, d])
           out_proj.call(output)
         end
@@ -157,12 +163,13 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          local_mask = mask || _create_attention_mask(x, cache)
+          local_mask = mask || Models.create_attention_mask(x, cache&.first)
           y = transformer.call(x, mask: local_mask, cache: cache)
           lm_head.call(y)
         end
 
         def sanitize(weights)
+          weights = weights.transform_keys { |key| key.sub(".mixer.wqkv.", ".mixer.Wqkv.") }
           first_key = "transformer.h.0.moe.mlp.0.fc1.weight"
           return weights unless weights.key?(first_key)
 
@@ -189,16 +196,6 @@ module MlxLm
 
         def layers
           transformer.h
-        end
-
-        private
-
-        def _create_attention_mask(tokens, cache)
-          first_cache = cache.is_a?(Array) ? cache[0] : cache
-          return first_cache.make_mask(tokens.shape[1]) if first_cache && first_cache.respond_to?(:make_mask)
-          return nil if tokens.shape[1] == 1
-
-          "causal"
         end
       end
 

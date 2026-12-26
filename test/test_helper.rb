@@ -1,5 +1,4 @@
 $LOAD_PATH.unshift File.expand_path("../lib", __dir__)
-$LOAD_PATH.unshift File.expand_path("../mlx-ruby/lib", __dir__)
 
 require "mlx"
 require "mlx_lm"
@@ -8,6 +7,12 @@ require "json"
 require "tempfile"
 require "fileutils"
 require "open3"
+
+if ENV["MLX_REQUIRE_GPU"] == "1"
+  mx = MLX::Core
+  abort "MLX GPU tests require an active GPU device" unless MLX.native_available? &&
+    mx.is_available(mx.gpu) && mx.default_device == mx.gpu
+end
 
 module ParityTestHelpers
   FIXTURES_DIR = File.expand_path("fixtures", __dir__)

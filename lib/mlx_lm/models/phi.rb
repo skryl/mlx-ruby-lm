@@ -1,3 +1,5 @@
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module Phi
@@ -13,6 +15,7 @@ module MlxLm
         field :intermediate_size, default: 10_240
         field :layer_norm_eps, default: 1e-5
         field :rope_theta, default: 10_000.0
+        field :rope_scaling, default: nil
 
         def initialize(**kwargs)
           super
@@ -39,10 +42,9 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(@hidden_size, @num_key_value_heads * @head_dim, bias: true)
           self.dense = MLX::NN::Linear.new(@num_heads * @head_dim, @hidden_size, bias: true)
 
-          self.rope = MLX::NN::RoPE.new(
-            (args.partial_rotary_factor * @head_dim).to_i,
-            traditional: false,
-            base: args.rope_theta
+          self.rope = Models.initialize_rope(
+            (args.partial_rotary_factor * @head_dim).to_i, args.rope_theta, false,
+            args.rope_scaling, max_position_embeddings: args.max_position_embeddings
           )
         end
 
@@ -66,13 +68,9 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(
-            queries.astype(mx.float32),
-            keys,
-            values,
-            @scale,
-            mask
-          ).astype(values.dtype)
+          output = Models.scaled_dot_product_attention(
+            queries.astype(mx.float32), keys, values, cache: cache, scale: @scale, mask: mask
+          ).astype(queries.dtype)
 
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @num_heads * @head_dim])
           dense.call(output)
@@ -119,8 +117,7 @@ module MlxLm
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])
@@ -133,6 +130,8 @@ module MlxLm
       class Model < MLX::NN::Module
         def initialize(args)
           super()
+          @args = args
+          self.model_type = args.model_type
           self.model = PhiModel.new(args)
           self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: true)
         end

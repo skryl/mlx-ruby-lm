@@ -11,11 +11,7 @@ module MlxLm
 
       attr_accessor name
 
-      if default == :__required__
-        # no default
-      else
-        define_method(:"default_#{name}") { default }
-      end
+      define_method(:"default_#{name}") { copy_config(default) } unless default == :__required__
     end
 
     def self.inherited(subclass)
@@ -26,28 +22,39 @@ module MlxLm
 
     def self.from_dict(params)
       known = {}
-      fields.each do |name, default|
-        str_name = name.to_s
-        if params.key?(str_name)
-          known[name] = params[str_name]
-        elsif default != :__required__
-          known[name] = default
+      fields.each_key do |name|
+        if params.key?(name.to_s)
+          known[name] = params[name.to_s]
+        elsif params.key?(name)
+          known[name] = params[name]
         end
       end
       new(**known)
     end
 
     def initialize(**kwargs)
-      kwargs.each do |k, v|
-        if self.class.fields.key?(k)
-          instance_variable_set(:"@#{k}", v)
-        end
-      end
-      # Set defaults for any fields not provided
       self.class.fields.each do |name, default|
-        next if kwargs.key?(name)
-        next if default == :__required__
-        instance_variable_set(:"@#{name}", default)
+        value = kwargs.fetch(name, default)
+        next if value == :__required__
+
+        instance_variable_set(:"@#{name}", copy_config(value))
+      end
+    end
+
+    private
+
+    # Each instance owns its defaults. Normalize nested Ruby keyword hashes to
+    # the same string keys as JSON checkpoint metadata.
+    def copy_config(value)
+      case value
+      when Hash
+        value.to_h { |key, item| [key.is_a?(Symbol) ? key.to_s : key, copy_config(item)] }
+      when Array
+        value.map { |item| copy_config(item) }
+      when String
+        value.dup
+      else
+        value
       end
     end
   end

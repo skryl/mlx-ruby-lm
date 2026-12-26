@@ -50,7 +50,6 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, d = x.shape
 
           q = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
@@ -66,7 +65,7 @@ module MlxLm
             k = rope.call(k)
           end
 
-          out = mx.scaled_dot_product_attention(q, k, v, @scale, mask)
+          out = Models.scaled_dot_product_attention(q, k, v, cache: cache, scale: @scale, mask: mask)
           out = out.transpose([0, 2, 1, 3]).reshape([b, l, d])
           out_proj.call(out)
         end
@@ -122,8 +121,7 @@ module MlxLm
           hidden = wte.call(inputs)
           layer_cache = cache || [nil] * h.length
 
-          mask = nil
-          mask = "causal" if hidden.shape[1] > 1
+          mask = Models.create_attention_mask(hidden, layer_cache.first)
 
           h.each_with_index do |layer, i|
             hidden = layer.call(hidden, mask: mask, cache: layer_cache[i])
@@ -136,6 +134,7 @@ module MlxLm
       class Model < MLX::NN::Module
         def initialize(args)
           super()
+          self.model_type = args.model_type
           @args = args
           self.transformer = ExaoneModel.new(args)
           unless args.tie_word_embeddings

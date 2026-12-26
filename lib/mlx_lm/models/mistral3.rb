@@ -1,16 +1,36 @@
+# frozen_string_literal: true
+
 require_relative "llama"
+require_relative "ministral3"
+require_relative "mistral4"
 
 module MlxLm
   module Models
     module Mistral3
       class ModelArgs < BaseModelArgs
+        # Transformers omits default values when saving Mistral text configs.
+        MISTRAL_DEFAULTS = {
+          "vocab_size" => 32_000, "hidden_size" => 4096, "intermediate_size" => 14_336,
+          "num_hidden_layers" => 32, "num_attention_heads" => 32, "num_key_value_heads" => 8,
+          "max_position_embeddings" => 131_072, "rms_norm_eps" => 1e-6
+        }.freeze
+
         field :model_type, default: "mistral3"
         field :text_config, default: nil
+        field :tie_word_embeddings, default: false
 
         def initialize(**kwargs)
           super
-          @text_config = (@text_config || {}).dup
-          @text_config["tie_word_embeddings"] = false unless @text_config.key?("tie_word_embeddings")
+          @text_config = {"tie_word_embeddings" => @tie_word_embeddings}.merge(@text_config || {})
+          return unless @text_config["model_type"] == "mistral"
+
+          # Small 0.32.2 configs can specify fewer than eight query heads
+          # and omit KV heads for ordinary multi-head attention.
+          heads = @text_config["num_attention_heads"]
+          if heads && !(heads % MISTRAL_DEFAULTS.fetch("num_key_value_heads")).zero?
+            @text_config["num_key_value_heads"] ||= heads
+          end
+          @text_config = MISTRAL_DEFAULTS.merge(@text_config)
         end
       end
 
@@ -20,61 +40,43 @@ module MlxLm
           @args = args
           self.model_type = args.model_type
 
-          text_config = args.text_config || {}
-          text_model_type = text_config["model_type"]
-
-          if text_model_type == "ministral3" && Models::REGISTRY.key?("ministral3")
-            model_class, args_class = Models.get_classes(text_config)
-            self.language_model = model_class.new(args_class.from_dict(text_config))
-          else
-            self.language_model = Llama::Model.new(Llama::ModelArgs.from_dict(text_config))
+          config = args.text_config
+          namespace = case config["model_type"]
+          when "ministral3" then Ministral3
+          when "mistral4" then Mistral4
+          else Llama
           end
+          self.language_model = namespace::Model.new(namespace::ModelArgs.from_dict(config))
         end
 
         def call(inputs, cache: nil, input_embeddings: nil)
-          supports_input_embeddings = language_model.method(:call).parameters.any? do |_, name|
-            name == :input_embeddings
-          end
-
-          if supports_input_embeddings
-            language_model.call(inputs, cache: cache, input_embeddings: input_embeddings)
-          else
-            language_model.call(inputs, cache: cache)
-          end
+          language_model.call(inputs, cache: cache, input_embeddings: input_embeddings)
         end
 
         def sanitize(weights)
-          result = {}
           language_weights = {}
+          weights.each do |key, value|
+            next if key.include?("vision_tower") || key.include?("multi_modal_projector")
 
-          weights.each do |k, v|
-            next if k == "vision_tower" || k.start_with?("vision_tower.")
-            next if k == "multi_modal_projector" || k.start_with?("multi_modal_projector.")
-
-            if k.start_with?("language_model.")
-              language_weights[k.delete_prefix("language_model.")] = v
+            name = if key.start_with?("model.language_model.")
+              "model." + key.delete_prefix("model.language_model.")
             else
-              result[k] = v
+              key.delete_prefix("language_model.")
             end
+            language_weights[name] = value
           end
-
-          sanitized_language = if language_model.respond_to?(:sanitize)
-            language_model.sanitize(language_weights)
-          else
-            language_weights
-          end
-
-          sanitized_language.each do |k, v|
-            result["language_model.#{k}"] = v
-          end
-
-          result
+          language_model.sanitize(language_weights).transform_keys { |key| "language_model.#{key}" }
         end
 
         def layers
-          return language_model.model.layers if language_model.respond_to?(:model) && language_model.model.respond_to?(:layers)
-
           language_model.layers
+        end
+
+        def model = language_model.model
+
+        def shard(group = nil)
+          language_model.shard(group)
+          self
         end
       end
 

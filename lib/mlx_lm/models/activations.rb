@@ -7,6 +7,30 @@ module MlxLm
         MLX::NN.silu(gate) * x
       end
 
+      def precise_swiglu(h, gate, x)
+        mx = MLX::Core
+        (MLX::NN.silu(gate.astype(mx.float32)) * x.astype(mx.float32)).astype(h.dtype)
+      end
+
+      def swiglu_oai(gate, x, alpha: 1.702, limit: 7.0)
+        mx = MLX::Core
+        gate = mx.minimum(gate, limit)
+        x = mx.clip(x, -limit, limit)
+        (x + 1.0) * (gate * mx.sigmoid(gate * alpha))
+      end
+
+      class SwigluOAI < MLX::NN::Module
+        def initialize(alpha: 1.702, limit: 7.0)
+          super()
+          @alpha = alpha
+          @limit = limit
+        end
+
+        def call(x, gate)
+          Activations.swiglu_oai(gate, x, alpha: @alpha, limit: @limit)
+        end
+      end
+
       def xielu(x, alpha_p, alpha_n, beta, eps)
         mx = MLX::Core
         alpha_p = MLX::NN.softplus(alpha_p)

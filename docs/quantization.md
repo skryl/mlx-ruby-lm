@@ -1,77 +1,47 @@
 # Quantization
 
-[Back to Documentation Index](index.md)
+[Documentation index](index.md)
 
-This page covers the current `MlxLm::Quantize` behavior in `lib/mlx_lm/quantize.rb`.
-
-## `MlxLm::Quantize.quantize_model`
+## Convert a checkpoint
 
 ```ruby
-MlxLm::Quantize.quantize_model(model, group_size: 64, bits: 4, weights: nil)
-# => { "group_size" => 64, "bits" => 4 }
+require "mlx_lm"
+
+MlxLm.convert("./model", mlx_path: "./model-4bit", quantize: true,
+              q_mode: "affine", q_group_size: 64, q_bits: 4)
+MlxLm.convert("./model-4bit", mlx_path: "./dense", dequantize: true, dtype: "float16")
 ```
 
-Behavior:
+A conversion creates a new directory with shards, their index, model configuration and tokenizer. Quantization and dequantization are mutually exclusive. Passing `adapter_path:` merges the adapter before writing the output. Casting supports `float16`, `bfloat16` and `float32`, with model-specific exceptions.
 
-- Uses `MLX::NN.quantize` internally.
-- Quantizes modules where `mod.respond_to?(:to_quantized)`.
-- If `weights:` is provided, quantization is filtered to paths where `weights.key?("#{path}.scales")` is true.
-- Mutates `model` in place and returns a quantization config hash.
+## Formats
 
-Current usage in load path:
+| Mode | Default group size | Default bits |
+| --- | ---: | ---: |
+| `affine` | 64 | 4 |
+| `mxfp4` | 32 | 4 |
+| `mxfp8` | 32 | 8 |
+| `nvfp4` | 16 | 4 |
 
-- `MlxLm::LoadUtils.load_model` checks `config["quantization"]`.
-- If present, it calls `quantize_model` before `model.load_weights(...)`.
+The loader inspects the width of packed uint32 weights, scale shapes and scale dtypes to infer each tensor's format. Per-layer settings in the configuration take precedence. Supported routed NVFP4 projections can use per-expert global scales. Some checkpoints require extra architecture-specific transformations, such as FP8 block expansion.
 
-## `MlxLm::Quantize.dequantize_model`
+`Quantize.transform_awq_weights` repacks the supported contiguous-group 4-bit AWQ layout. Non-contiguous group indices and unsupported formats raise an error. Confirm the source tensor layout before importing an external checkpoint.
+
+## Quantize an in-memory model
 
 ```ruby
-MlxLm::Quantize.dequantize_model(model)
-# => model
+model, tokenizer, config = MlxLm.load("./model", return_config: true)
+model, config = MlxLm::Quantize.quantize_model(
+  model, config, group_size: 64, bits: 4,
+  quant_predicate: ->(name, _) { name.end_with?("lm_head") ? {group_size: 64, bits: 8} : true }
+)
+p MlxLm::Quantize.total_parameters(model)
+p MlxLm::Quantize.bits_per_weight(model)
+MlxLm::LoadUtils.save("./mixed", model, tokenizer, config)
 ```
 
-Behavior:
+The helper updates modules in place. Omitting the second positional argument preserves the earlier return style of a settings hash. Passing a configuration returns the model and a new configuration. A predicate returns `false` to leave a module dense, `true` for the defaults or a hash of parameters. With no predicate, eligible model-specific rules apply.
 
-- Recursively walks module instance variables.
-- Replaces:
-  - `MLX::NN::QuantizedLinear` -> `MLX::NN::Linear`
-  - `MLX::NN::QuantizedEmbedding` -> `MLX::NN::Embedding`
-- Also traverses arrays of submodules.
-- Mutates and returns the same model object.
+`ConvertUtils.mixed_quant_predicate_builder` supports `mixed_2_6`, `mixed_3_4`, `mixed_3_6` and `mixed_4_6`. Use `--quant-predicate` with the `convert` CLI and an affine format. Recipes require numbered blocks with down projections.
 
-Conversion helpers used by dequantization:
-
-- `MlxLm::Quantize.linear_from_quantized(qlinear)`
-- `MlxLm::Quantize.embedding_from_quantized(qembed)`
-
-Both call `MLX::Core.dequantize(...)` with each layer's stored `group_size`/`bits`.
-
-## `MlxLm::Quantize.bits_per_weight`
-
-```ruby
-MlxLm::Quantize.bits_per_weight(model)
-# => Float
-```
-
-Behavior:
-
-- Iterates `model.named_modules`.
-- Counts parameters only from:
-  - `MLX::NN::Linear` (assumed 32 bits)
-  - `MLX::NN::QuantizedLinear` (assumed 4 bits)
-- Returns `total_bits / total_params` as a float.
-
-## Related Size Utility
-
-- `MlxLm::ConvertUtils.model_size_bytes(model)` (documented in [Evaluation and Conversion Utilities](evaluation-conversion.md)) estimates total parameter bytes by dtype.
-
-## Caveats
-
-- `weights:` filtering depends on exact module path names matching `"<path>.scales"` keys in your loaded weight map.
-- `dequantize_model` only handles quantized linear/embedding modules; other quantized module types are not dequantized here.
-- `bits_per_weight` is approximate:
-  - hardcodes quantized linear cost as 4 bits (does not read per-layer `bits`)
-  - ignores embeddings and other parameterized modules
-  - ignores quantization metadata overhead (scales/biases packing details)
-
-[Back to Documentation Index](index.md)
+`Quantize.dequantize_model` expands supported linear, embedding, routed and multi-head projections. `total_parameters` counts logical weights once. `bits_per_weight` includes scales and other metadata in the byte count. For inference cache quantization, see [generation](generation-sampling.md).

@@ -1,3 +1,5 @@
 pkg/
 tmp/
 .bundle/
+.venv-test/
+*.gem

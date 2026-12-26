@@ -1,5 +1,4 @@
 $LOAD_PATH.unshift File.expand_path("../../lib", __dir__)
-$LOAD_PATH.unshift File.expand_path("../../mlx-ruby/lib", __dir__)
 
 require "mlx"
 require "minitest/autorun"
@@ -66,7 +65,7 @@ class PhixtralMinicpm3ModelsTest < Minitest::Test
     assert sanitized.key?("transformer.h.0.moe.switch_mlp.fc2.weight")
     assert sanitized.key?("transformer.h.0.moe.switch_mlp.fc1.bias")
     assert sanitized.key?("transformer.h.0.moe.switch_mlp.fc2.bias")
-    assert sanitized.key?("transformer.h.1.mixer.wqkv.weight")
+    assert sanitized.key?("transformer.h.1.mixer.Wqkv.weight")
     assert_equal [2, 6, 4], fc1_stacked.shape
     assert_equal [2, 4, 6], fc2_stacked.shape
   end

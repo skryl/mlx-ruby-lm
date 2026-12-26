@@ -1,154 +1,196 @@
-require_relative "falcon_h1"
+# frozen_string_literal: true
+
+require_relative "mamba"
+require_relative "shared/decoder"
+require_relative "shared/experts"
 
 module MlxLm
   module Models
     module Jamba
-      class ModelArgs < FalconH1::ModelArgs
+      class ModelArgs < BaseModelArgs
         field :model_type, default: "jamba"
-        field :attn_layer_offset, default: 1
-        field :attn_layer_period, default: 2
-        field :expert_layer_offset, default: 1
-        field :expert_layer_period, default: 2
-        field :mamba_d_state, default: nil
-        field :mamba_expand, default: nil
-        field :num_experts, default: 1
-        field :num_experts_per_tok, default: 1
+        field :hidden_size
+        field :intermediate_size
+        field :num_hidden_layers
+        field :num_attention_heads
+        field :num_key_value_heads
+        field :attn_layer_offset
+        field :attn_layer_period
+        field :expert_layer_offset
+        field :expert_layer_period
+        field :mamba_d_conv
+        field :mamba_d_state
+        field :mamba_expand
+        field :num_experts
+        field :num_experts_per_tok
+        field :rms_norm_eps
+        field :max_position_embeddings
+        field :vocab_size
         field :mamba_dt_rank, default: "auto"
         field :mamba_proj_bias, default: false
         field :mamba_conv_bias, default: true
         field :layers_block_type, default: nil
+        field :tie_word_embeddings, default: true
 
         def initialize(**kwargs)
           super
-          @mamba_d_conv ||= 4
+          @mamba_dt_rank = (@hidden_size + 15) / 16 if @mamba_dt_rank == "auto"
           @num_key_value_heads ||= @num_attention_heads
-          @layers_block_type ||= _default_layers_block_type
-          @num_hidden_layers ||= Array(@layers_block_type).length
-          @block_types ||= _to_block_types
-        end
-
-        def to_falcon_h1_dict
-          hidden_size = @hidden_size
-          attention_heads = @num_attention_heads
-          inferred_head_dim = if !@head_dim.nil?
-            @head_dim
-          elsif !hidden_size.nil? && attention_heads.to_i > 0
-            hidden_size / attention_heads
-          else
-            64
-          end
-
-          {
-            "model_type" => @model_type,
-            "attention_bias" => @attention_bias,
-            "head_dim" => inferred_head_dim,
-            "hidden_size" => hidden_size,
-            "intermediate_size" => @intermediate_size,
-            "max_position_embeddings" => @max_position_embeddings,
-            "mamba_d_conv" => @mamba_d_conv,
-            "num_attention_heads" => attention_heads,
-            "num_hidden_layers" => @num_hidden_layers,
-            "num_key_value_heads" => @num_key_value_heads,
-            "rms_norm_eps" => @rms_norm_eps,
-            "rope_theta" => @rope_theta,
-            "vocab_size" => @vocab_size,
-            "tie_word_embeddings" => @tie_word_embeddings,
-            "attention_window_size" => @attention_window_size,
-            "block_types" => @block_types,
-          }
-        end
-
-        private
-
-        def _default_layers_block_type
-          count = @num_hidden_layers.to_i
-          return nil if count <= 0
-
-          period = @attn_layer_period.to_i
-          offset = @attn_layer_offset.to_i
-          period = 1 if period <= 0
-
-          Array.new(count) do |idx|
-            (idx % period == offset) ? "attention" : "mamba"
+          @attn_layer_offset ||= 1
+          @attn_layer_period ||= 2
+          @expert_layer_offset ||= 1
+          @expert_layer_period ||= 2
+          @mamba_d_conv ||= 4
+          @mamba_d_state ||= 16
+          @mamba_expand ||= 2
+          @num_experts ||= 1
+          @num_experts_per_tok ||= 1
+          @layers_block_type ||= Array.new(@num_hidden_layers) do |index|
+            index % @attn_layer_period == @attn_layer_offset ? "attention" : "mamba"
           end
         end
 
-        def _to_block_types
-          return @block_types if @block_types.is_a?(Array) && !@block_types.empty?
-          return nil unless @layers_block_type.is_a?(Array) && !@layers_block_type.empty?
+        def head_dim = @hidden_size / @num_attention_heads
+      end
 
-          @layers_block_type.map { |layer_type| layer_type.to_s == "mamba" ? "recurrent" : "attention" }
+      class JambaMLP < Shared::GatedMLP
+        def initialize(args)
+          super(args.hidden_size, args.intermediate_size)
         end
       end
 
-      class Model < MLX::NN::Module
+      class JambaAttention < Shared::QKNormAttention
         def initialize(args)
-          super()
-          @args = args
-          self.model_type = args.model_type
-          self.wrapped_model = FalconH1::Model.new(
-            FalconH1::ModelArgs.from_dict(args.to_falcon_h1_dict)
-          )
-        end
-
-        def call(inputs, cache: nil)
-          wrapped_model.call(inputs, cache: cache)
-        end
-
-        def sanitize(weights)
-          normalized = weights.dup
-          _stack_experts!(normalized)
-
-          remapped = {}
-          normalized.each do |key, value|
-            remapped[_remap_weight_key(key)] = value
-          end
-          wrapped_model.sanitize(remapped)
-        end
-
-        def layers
-          wrapped_model.layers
-        end
-
-        def make_cache
-          return nil unless wrapped_model.respond_to?(:make_cache)
-
-          wrapped_model.make_cache
+          super(args, norm: nil)
         end
 
         private
 
-        def _stack_experts!(weights)
-          mx = MLX::Core
+        def normalize_qk(q, k)
+          [q, k]
+        end
+      end
 
-          @args.num_hidden_layers.to_i.times do |layer_idx|
-            prefix = "model.layers.#{layer_idx}.feed_forward"
-            %w[gate_proj up_proj down_proj].each do |projection|
-              %w[weight bias scales biases].each do |param|
-                pattern = /\A#{Regexp.escape(prefix)}\.experts\.(\d+)\.#{projection}\.#{param}\z/
-                matches = weights.keys.filter_map do |key|
-                  match = pattern.match(key)
-                  next nil unless match
-
-                  [match[1].to_i, key]
-                end
-                next if matches.empty?
-
-                stacked = matches.sort_by(&:first).map do |(_, key)|
-                  weights.delete(key)
-                end
-                weights["#{prefix}.switch_mlp.#{projection}.#{param}"] = mx.stack(stacked)
-              end
-            end
-          end
+      # Jamba adds learned normalizations to the Mamba time step and both
+      # state projections before the selective scan.
+      class JambaMambaMixer < Mamba::MambaBlock
+        def initialize(args)
+          super(Mamba::ModelArgs.new(
+            hidden_size: args.hidden_size, intermediate_size: args.hidden_size * args.mamba_expand,
+            state_size: args.mamba_d_state, conv_kernel: args.mamba_d_conv, time_step_rank: args.mamba_dt_rank,
+            use_bias: args.mamba_proj_bias, use_conv_bias: args.mamba_conv_bias
+          ))
+          self.dt_layernorm = MLX::NN::RMSNorm.new(@time_step_rank, eps: args.rms_norm_eps)
+          self.b_layernorm = MLX::NN::RMSNorm.new(@ssm_state_size, eps: args.rms_norm_eps)
+          self.c_layernorm = MLX::NN::RMSNorm.new(@ssm_state_size, eps: args.rms_norm_eps)
         end
 
-        def _remap_weight_key(key)
-          mapped = key.dup
-          mapped = mapped.gsub("model.norm.", "model.final_layernorm.")
-          mapped = mapped.gsub(".mixer.", ".mamba.")
-          mapped = mapped.gsub(".feed_forward.router.", ".feed_forward.gate.")
-          mapped
+        def ssm_step(x, a, state = nil)
+          mx = MLX::Core
+          delta, b, c = mx.split(x_proj.call(x), [@time_step_rank, @time_step_rank + @ssm_state_size], -1)
+          delta = MLX::NN.softplus(dt_proj.call(dt_layernorm.call(delta)))
+          b = b_layernorm.call(b)
+          c = c_layernorm.call(c)
+          update = mx.expand_dims(delta * x, -1) * mx.expand_dims(b, -2)
+          update = state * mx.exp(mx.expand_dims(delta, -1) * a) + update if state
+          y = mx.squeeze(mx.matmul(update, mx.expand_dims(c, -1)), -1) + self.D * x
+          [y, update]
+        end
+      end
+
+      class JambaSparseMoeBlock < MLX::NN::Module
+        def initialize(args)
+          super()
+          @top_k = args.num_experts_per_tok
+          self.router = MLX::NN::Linear.new(args.hidden_size, args.num_experts, bias: false)
+          self.switch_mlp = SwitchLayers::SwitchGLU.new(args.hidden_size, args.intermediate_size, args.num_experts)
+        end
+
+        def call(x)
+          mx = MLX::Core
+          indices, logits = Shared::Experts.select(router.call(x), @top_k)
+          weights = mx.softmax(logits, axis: -1, precise: true)
+          (switch_mlp.call(x, indices) * mx.expand_dims(weights, -1)).sum(-2)
+        end
+      end
+
+      class JambaDecoderLayer < MLX::NN::Module
+        attr_reader :is_attn
+
+        def initialize(args, type, index)
+          super()
+          @is_attn = type == "attention"
+          if @is_attn
+            self.self_attn = JambaAttention.new(args)
+          else
+            self.mamba = JambaMambaMixer.new(args)
+          end
+          routed = args.num_experts > 1 && (index + args.expert_layer_offset) % args.expert_layer_period == 0
+          self.feed_forward = routed ? JambaSparseMoeBlock.new(args) : JambaMLP.new(args)
+          self.input_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
+          self.pre_ff_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
+        end
+
+        def call(x, mask: nil, cache: nil)
+          normalized = input_layernorm.call(x)
+          mixed = if @is_attn
+            self_attn.call(normalized, mask: mask, cache: cache)
+          else
+            mamba.call(normalized, cache, mask: mask)
+          end
+          h = x + mixed
+          h + feed_forward.call(pre_ff_layernorm.call(h))
+        end
+      end
+
+      class JambaModel < MLX::NN::Module
+        def initialize(args)
+          super()
+          self.embed_tokens = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
+          self.layers = args.layers_block_type.each_with_index.map { |type, i| JambaDecoderLayer.new(args, type, i) }
+          self.final_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
+          @attn_idx = args.layers_block_type.index("attention")
+          @ssm_idx = args.layers_block_type.index("mamba")
+        end
+
+        def embedding_layer = embed_tokens
+
+        def call(inputs, cache: nil, input_embeddings: nil)
+          h = input_embeddings || embed_tokens.call(inputs)
+          attn_mask = Models.create_attention_mask(h, cache&.[](@attn_idx)) if @attn_idx
+          ssm_mask = Models.create_ssm_mask(h, cache&.[](@ssm_idx)) if @ssm_idx
+          layers.each_with_index do |layer, i|
+            h = layer.call(h, mask: layer.is_attn ? attn_mask : ssm_mask, cache: cache&.[](i))
+          end
+          final_layernorm.call(h)
+        end
+      end
+
+      class Model < Shared::CausalLM
+        def initialize(args)
+          super(args, JambaModel.new(args))
+        end
+
+        def sanitize(weights)
+          result = weights.to_h do |key, value|
+            value = value.swapaxes(1, 2) if key.end_with?("conv1d.weight") && value.shape[-1] != 1
+            [key, value]
+          end
+          result.delete("lm_head.weight") if args.tie_word_embeddings
+          args.num_hidden_layers.times do |i|
+            Shared::Experts.stack!(
+              result, "model.layers.#{i}.feed_forward", args.num_experts, suffixes: %w[weight bias scales biases]
+            )
+          end
+          result
+        end
+
+        def make_cache
+          layers.map { |layer| layer.is_attn ? KVCache.new : ArraysCache.new(2) }
+        end
+
+        def quant_predicate
+          ->(path, _) { path.end_with?("router") ? {group_size: 64, bits: 8} : true }
         end
       end
 

@@ -49,7 +49,7 @@ module MlxLm
             keys, values = cache.update_and_fetch(keys, values)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_embd])
           c_proj.call(output)
         end
@@ -94,13 +94,12 @@ module MlxLm
         end
 
         def call(inputs, cache: nil)
-          mx = MLX::Core
           _b, l = inputs.shape
 
           hidden_states = wte.call(inputs)
           layer_cache = cache || [nil] * h.length
           offset = layer_cache[0] ? layer_cache[0].offset : 0
-          position_ids = mx.add(mx.arange(0, l, 1, mx.int32), offset)
+          position_ids = Models.position_ids(l, offset)
           hidden_states = hidden_states + wpe.call(position_ids)
 
           mask = _create_attention_mask(hidden_states, layer_cache[0])

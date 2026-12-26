@@ -198,9 +198,7 @@ module MlxLm
       end
 
       def itemlen(idx)
-        item = @data[idx]
-        item = item[0] if item.is_a?(Array) && item.length == 2 && item[0].respond_to?(:length)
-        item.length
+        self[idx].first.length
       end
 
       def [](idx)
@@ -211,6 +209,45 @@ module MlxLm
         @data.length
       end
       alias_method :size, :length
+    end
+    module_function
+
+    def create_dataset(data, tokenizer, config = {})
+      options = config.to_h.transform_keys(&:to_sym)
+      mask = options.fetch(:mask_prompt, false)
+      prompt = options.fetch(:prompt_feature, "prompt")
+      completion = options.fetch(:completion_feature, "completion")
+      chat = options.fetch(:chat_feature, "messages")
+      text = options.fetch(:text_feature, "text")
+      sample = data.first
+      raise ArgumentError, "Expected a non-empty dataset of objects" unless sample.is_a?(Hash)
+
+      keys = sample.keys.map(&:to_s)
+      if keys.include?(prompt) && keys.include?(completion)
+        CompletionsDataset.new(data, tokenizer, prompt_key: prompt, completion_key: completion, mask_prompt: mask)
+      elsif keys.include?(chat)
+        ChatDataset.new(data, tokenizer, chat_key: chat, mask_prompt: mask)
+      elsif keys.include?(text)
+        raise ArgumentError, "Text datasets do not have a prompt to mask" if mask
+
+        TextDataset.new(data, tokenizer, text_key: text)
+      else
+        raise ArgumentError, "Expected text, messages or prompt/completion fields"
+      end
+    end
+
+    def load_local_dataset(path, tokenizer, config = {})
+      %w[train valid test].map do |split|
+        file = File.join(path, "#{split}.jsonl")
+        next [] unless File.file?(file)
+
+        data = File.foreach(file).with_index(1).filter_map do |line, number|
+          JSON.parse(line) unless line.strip.empty?
+        rescue JSON::ParserError => error
+          raise ArgumentError, "#{file}:#{number} #{error.message}"
+        end
+        data.empty? ? [] : create_dataset(data, tokenizer, config)
+      end
     end
   end
 end

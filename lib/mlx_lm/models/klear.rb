@@ -1,5 +1,7 @@
+# frozen_string_literal: true
+
 require_relative "activations"
-require_relative "switch_layers"
+require_relative "shared/experts"
 
 module MlxLm
   module Models
@@ -66,7 +68,6 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
           queries = q_proj.call(x)
@@ -86,7 +87,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @num_attention_heads * @head_dim])
           o_proj.call(output)
         end
@@ -132,24 +133,14 @@ module MlxLm
           mx = MLX::Core
 
           routing_weights = mx.sigmoid(gate.call(x).astype(mx.float32))
-          biased_weights = routing_weights + expert_bias.reshape([1, 1, @num_experts])
-
-          k = [@top_k, @num_experts].min
-          inds = mx.argpartition(biased_weights * -1.0, k - 1, -1)
-          take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
-
-          scores = mx.take_along_axis(routing_weights, inds, -1)
-          if @norm_topk_prob
-            denom = mx.expand_dims(mx.sum(scores, -1), -1)
-            scores = scores / denom
-          end
-
+          inds, scores = Shared::Experts.select(
+            routing_weights, @top_k, bias: expert_bias, normalize: @norm_topk_prob, epsilon: 0.0
+          )
           scores = scores.astype(x.dtype)
           expert_out = experts.call(x, inds)
           y_experts = mx.sum(expert_out * mx.expand_dims(scores, -1), -2)
 
-          coef = mx.softmax(coefficient.call(x).astype(mx.float32), -1).astype(x.dtype)
+          coef = mx.softmax(coefficient.call(x), axis: -1, precise: true)
           coef_expert, coef_shared = mx.split(coef, [1], -1)
           shared = shared_experts.call(x)
 
@@ -203,23 +194,13 @@ module MlxLm
         def call(inputs, cache: nil)
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
-          mask = _create_attention_mask(h, layer_cache[0])
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, layer_idx|
             h = layer.call(h, mask: mask, cache: layer_cache[layer_idx])
           end
 
           norm.call(h)
-        end
-
-        private
-
-        def _create_attention_mask(h, cache)
-          n = h.shape[1]
-          return cache.make_mask(n) if cache && cache.respond_to?(:make_mask)
-          return nil if n == 1
-
-          "causal"
         end
       end
 
@@ -237,24 +218,14 @@ module MlxLm
         end
 
         def sanitize(weights)
-          return weights unless weights.key?("model.layers.0.mlp.experts.0.gate_proj.weight")
-
-          mx = MLX::Core
           result = weights.dup
-
-          @args.num_hidden_layers.times do |layer_idx|
-            prefix = "model.layers.#{layer_idx}.mlp.experts"
-            %w[gate_proj up_proj down_proj].each do |name|
-              expert_keys = (0...@args.num_experts).map do |expert_idx|
-                "#{prefix}.#{expert_idx}.#{name}.weight"
-              end
-              next unless expert_keys.all? { |key| result.key?(key) }
-
-              stacked = expert_keys.map { |key| result.delete(key) }
-              result["#{prefix}.#{name}.weight"] = mx.stack(stacked)
-            end
+          # Dense prefixes and pipeline stages need not start at layer zero.
+          layers = weights.keys.filter_map do |name|
+            name[/\Amodel\.layers\.(\d+)\.mlp\.experts\.0\.gate_proj\.weight\z/, 1]
           end
-
+          layers.each do |layer|
+            Shared::Experts.stack!(result, "model.layers.#{layer}.mlp", @args.num_experts, target: "experts")
+          end
           result
         end
 

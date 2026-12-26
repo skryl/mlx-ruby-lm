@@ -118,13 +118,13 @@ module MlxLm
           end
 
           if @attn_temperature_tuning && !@use_rope
-            attn_scales = (mx.log(mx.floor(mx.arange(offset + 1, offset + l + 1) / @floor_scale) + 1.0) * @attn_scale) + 1.0
-            queries = (queries * attn_scales.reshape([l, 1])).astype(queries.dtype)
+            attn_scales = (mx.log(mx.floor(Models.position_ids(l, offset + 1) / @floor_scale) + 1.0) * @attn_scale) + 1.0
+            queries = (queries * attn_scales.reshape([-1, 1, l, 1])).astype(queries.dtype)
           end
 
           keys, values = cache.update_and_fetch(keys, values) if cache
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -168,7 +168,7 @@ module MlxLm
 
           indices = mx.argpartition(logits * -1.0, @top_k - 1, -1)
           take_ids = mx.array((0...@top_k).to_a, dtype: mx.int32)
-          indices = mx.take(indices, take_ids, -1)
+          indices = mx.stop_gradient(mx.take(indices, take_ids, -1))
           scores = mx.take_along_axis(logits, indices, -1)
           scores = mx.sigmoid(scores.astype(mx.float32)).astype(x.dtype)
 
@@ -307,10 +307,10 @@ module MlxLm
               sanitized["#{prefix}.up_proj.weight"] = mx.swapaxes(up_proj, 1, 2)
             end
 
-            down_proj = _pop_first(
-              sanitized,
-              ["#{prefix}.down_proj", "#{prefix}.down_proj.weight"]
-            )
+            # Converted SwitchGLU checkpoints already store [experts, out, in].
+            # Some source checkpoints suffix both fused projections with .weight.
+            down_proj = sanitized.delete("#{prefix}.down_proj")
+            down_proj ||= sanitized.delete("#{prefix}.down_proj.weight") if gate_up
             if down_proj
               sanitized["#{prefix}.down_proj.weight"] = mx.swapaxes(down_proj, 1, 2)
             end

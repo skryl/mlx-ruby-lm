@@ -1,6 +1,8 @@
+# frozen_string_literal: true
+
 require_relative "activations"
-require_relative "pipeline"
-require_relative "switch_layers"
+require_relative "shared/distributed"
+require_relative "shared/experts"
 
 module MlxLm
   module Models
@@ -70,8 +72,16 @@ module MlxLm
           )
         end
 
+        def shard(group)
+          self.q_proj = MLX::NN.shard_linear(q_proj, "all-to-sharded", group: group)
+          self.k_proj = MLX::NN.shard_linear(k_proj, "all-to-sharded", group: group)
+          self.v_proj = MLX::NN.shard_linear(v_proj, "all-to-sharded", group: group)
+          self.o_proj = MLX::NN.shard_linear(o_proj, "sharded-to-all", group: group)
+          @n_heads /= group.size
+          @n_kv_heads /= group.size
+        end
+
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
           queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim])
@@ -96,7 +106,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -132,44 +142,11 @@ module MlxLm
         mx = MLX::Core
 
         scores = mx.sigmoid(gates.astype(mx.float32))
-        orig_scores = scores
-        scores = scores + e_score_correction_bias
-
-        if n_group.to_i > 1
-          experts_per_group = scores.shape[-1] / n_group
-          scores = mx.unflatten(scores, -1, [n_group, experts_per_group])
-          group_scores = mx.topk(scores, 2, -1)
-          group_scores = mx.expand_dims(mx.sum(group_scores, -1), -1)
-
-          drop_count = n_group - topk_group.to_i
-          if drop_count > 0
-            group_idx = mx.argpartition(group_scores, drop_count - 1, -2)
-            take_ids = mx.array((0...drop_count).to_a, dtype: mx.int32)
-            group_idx = mx.take(group_idx, take_ids, -2)
-            scores = mx.put_along_axis(
-              scores,
-              mx.stop_gradient(group_idx),
-              mx.array(0.0),
-              -2
-            )
-          end
-
-          scores = mx.flatten(scores, -2, -1)
-        end
-
-        k = [[top_k.to_i, 1].max, scores.shape[-1]].min
-        inds = mx.argpartition(scores * -1.0, k - 1, -1)
-        take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-        inds = mx.take(inds, take_ids, -1)
-
-        selected_scores = mx.take_along_axis(orig_scores, inds, -1)
-        if k > 1 && norm_topk_prob
-          denominator = mx.expand_dims(mx.sum(selected_scores, -1), -1)
-          selected_scores = selected_scores / (denominator + 1e-20)
-        end
-
-        selected_scores = selected_scores * routed_scaling_factor.to_f
-        [inds, selected_scores]
+        indices, weights = Shared::Experts.select(
+          scores, top_k, bias: e_score_correction_bias, n_group: n_group, topk_group: topk_group,
+          mask_value: 0.0, normalize: top_k > 1 && norm_topk_prob, epsilon: 0.0
+        )
+        [indices, weights * routed_scaling_factor]
       end
 
       class MoEGate < MLX::NN::Module
@@ -205,6 +182,8 @@ module MlxLm
       end
 
       class MoE < MLX::NN::Module
+        attr_accessor :sharding_group
+
         def initialize(config)
           super()
           @config = config
@@ -224,11 +203,12 @@ module MlxLm
 
         def call(x)
           mx = MLX::Core
+          x = MLX::NN.sum_gradients(@sharding_group).call(x) if @sharding_group
           inds, scores = gate.call(x)
           y = switch_mlp.call(x, inds)
           y = mx.sum(y * mx.expand_dims(scores, -1), -2).astype(y.dtype)
           y = y + shared_experts.call(x) unless @config.n_shared_experts.nil?
-          y
+          @sharding_group ? mx.all_sum(y, group: @sharding_group) : y
         end
       end
 
@@ -255,7 +235,7 @@ module MlxLm
       end
 
       class LanguageModel < MLX::NN::Module
-        include PipelineMixin
+        include Shared::Pipeline
 
         def initialize(config)
           super()
@@ -268,23 +248,14 @@ module MlxLm
           h = embed_tokens.call(x)
           active_layers = pipeline_layers
           layer_cache = cache || [nil] * active_layers.length
-          mask = _create_attention_mask(h, layer_cache[0])
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
+          h = receive_hidden(h)
           active_layers.each_with_index do |layer, idx|
             h = layer.call(h, mask: mask, cache: layer_cache[idx])
           end
 
-          norm.call(h)
-        end
-
-        private
-
-        def _create_attention_mask(h, cache = nil)
-          n = h.shape[1]
-          return cache.make_mask(n) if cache && cache.respond_to?(:make_mask)
-          return nil if n == 1
-
-          "causal"
+          norm.call(send_hidden(h, layer_cache.last))
         end
       end
 
@@ -303,29 +274,27 @@ module MlxLm
         end
 
         def sanitize(weights)
-          mx = MLX::Core
           result = weights.dup
-          mpt_layer = @args.num_hidden_layers.to_i
+          @args.num_hidden_layers.times do |i|
+            Shared::Experts.stack!(result, "model.layers.#{i}.mlp", @args.n_routed_experts)
+          end
+          result.reject { |key, _| key.start_with?("model.layers.#{@args.num_hidden_layers}.") }
+        end
 
-          @args.num_hidden_layers.to_i.times do |layer_idx|
-            prefix = "model.layers.#{layer_idx}.mlp"
-            %w[gate_proj down_proj up_proj].each do |proj_name|
-              %w[weight scales biases].each do |param_name|
-                first_key = "#{prefix}.experts.0.#{proj_name}.#{param_name}"
-                next unless result.key?(first_key)
-
-                expert_keys = (0...@args.n_routed_experts.to_i).map do |expert_idx|
-                  "#{prefix}.experts.#{expert_idx}.#{proj_name}.#{param_name}"
-                end
-                next unless expert_keys.all? { |key| result.key?(key) }
-
-                stacked = expert_keys.map { |key| result.delete(key) }
-                result["#{prefix}.switch_mlp.#{proj_name}.#{param_name}"] = mx.stack(stacked)
-              end
+        def shard(group = nil)
+          group ||= MLX::Core.init
+          layers.each do |layer|
+            layer.self_attn.shard(group)
+            mlp = layer.mlp
+            if mlp.is_a?(MoE)
+              mlp.sharding_group = group
+              Shared.shard_mlp(mlp.shared_experts, group, in_place: true) if mlp[:shared_experts]
+              Shared.shard_mlp(mlp.switch_mlp, group, in_place: true)
+            else
+              Shared.shard_mlp(mlp, group)
             end
           end
-
-          result.reject { |key, _| key.start_with?("model.layers.#{mpt_layer}") }
+          self
         end
 
         def layers

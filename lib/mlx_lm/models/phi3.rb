@@ -1,3 +1,5 @@
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module Phi3
@@ -13,6 +15,8 @@ module MlxLm
         field :rope_theta, default: 10000.0
         field :rope_traditional, default: false
         field :rope_scaling, default: nil
+        field :partial_rotary_factor, default: 1.0
+        field :original_max_position_embeddings, default: 4096
         field :tie_word_embeddings, default: false
         field :head_dim, default: nil
         field :max_position_embeddings, default: 131072
@@ -21,6 +25,12 @@ module MlxLm
           super
           @num_key_value_heads ||= @num_attention_heads
           @head_dim ||= @hidden_size / @num_attention_heads
+          return unless @rope_scaling && !@rope_scaling.empty?
+
+          unless %w[long_factor type].all? { |key| @rope_scaling.key?(key) }
+            raise ArgumentError, "rope_scaling must contain long_factor and type"
+          end
+          @rope_scaling = nil unless %w[longrope su linear].include?(@rope_scaling["type"])
         end
       end
 
@@ -38,11 +48,17 @@ module MlxLm
           self.qkv_proj = MLX::NN::Linear.new(dim, qkv_dim, bias: false)
           self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: false)
 
-          self.rope = MLX::NN::RoPE.new(
-            @head_dim,
-            traditional: args.rope_traditional,
-            base: args.rope_theta
-          )
+          dims = (@head_dim * args.partial_rotary_factor).to_i
+          scaling = args.rope_scaling
+          self.rope = if scaling && %w[longrope su].include?(scaling["type"])
+            SuScaledRoPE.new(
+              dims, base: args.rope_theta, max_position_embeddings: args.max_position_embeddings,
+              original_max_position_embeddings: args.original_max_position_embeddings,
+              short_factor: scaling.fetch("short_factor"), long_factor: scaling.fetch("long_factor")
+            )
+          else
+            Models.initialize_rope(dims, args.rope_theta, args.rope_traditional, scaling)
+          end
         end
 
         def call(x, mask: nil, cache: nil)
@@ -53,9 +69,7 @@ module MlxLm
           q_size = @n_heads * @head_dim
           k_size = @n_kv_heads * @head_dim
 
-          queries = mx.split(qkv, [q_size, q_size + k_size], -1)[0]
-          keys = mx.split(qkv, [q_size, q_size + k_size], -1)[1]
-          values = mx.split(qkv, [q_size + k_size], -1)[1]
+          queries, keys, values = mx.split(qkv, [q_size, q_size + k_size], -1)
 
           queries = queries.reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
           keys = keys.reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
@@ -70,7 +84,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -128,8 +142,7 @@ module MlxLm
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])
@@ -142,6 +155,7 @@ module MlxLm
       class Model < MLX::NN::Module
         def initialize(args)
           super()
+          self.model_type = args.model_type
           @args = args
           self.model = Phi3Model.new(args)
           self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false) unless args.tie_word_embeddings

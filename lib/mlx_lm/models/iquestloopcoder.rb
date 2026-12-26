@@ -1,5 +1,6 @@
 require_relative "cache"
 require_relative "rope_utils"
+require_relative "shared/dense_sharding"
 
 module MlxLm
   module Models
@@ -31,6 +32,8 @@ module MlxLm
       end
 
       class LoopGateProjection < MLX::NN::Module
+        attr_accessor :num_heads
+
         def initialize(num_heads, head_dim)
           super()
           @num_heads = num_heads
@@ -51,6 +54,8 @@ module MlxLm
       end
 
       class Attention < MLX::NN::Module
+        attr_accessor :n_heads, :n_kv_heads
+
         def initialize(args)
           super()
           dim = args.hidden_size
@@ -87,8 +92,7 @@ module MlxLm
         end
 
         def attention(queries, keys, values, mask: nil, cache: nil)
-          _cache = cache
-          MLX::Core.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
         end
       end
 
@@ -143,8 +147,8 @@ module MlxLm
           layer_count = layers.length
           layer_cache = cache || [nil] * (2 * layer_count)
 
-          mask = _create_attention_mask(h, layer_cache[0])
-          window_mask = _create_attention_mask(h, layer_cache[layer_count], window_size: loop_window_size)
+          mask = Models.create_attention_mask(h, layer_cache[0])
+          window_mask = Models.create_attention_mask(h, layer_cache[layer_count], window_size: loop_window_size)
 
           loop1_kv = []
           layers.each_with_index do |layer, idx|
@@ -159,7 +163,7 @@ module MlxLm
             loop1_kv << [k1, v1]
 
             out = layer.self_attn.attention(q1, k1, v1, mask: mask, cache: c)
-            r = layer.self_attn.o_proj.call(out.transpose([0, 2, 1, 3]).reshape([b, l, @args.hidden_size]))
+            r = layer.self_attn.o_proj.call(out.transpose([0, 2, 1, 3]).reshape([b, l, -1]))
             h = h + r
             r = layer.mlp.call(layer.post_attention_layernorm.call(h))
             h = h + r
@@ -184,7 +188,7 @@ module MlxLm
             attn_local = layer.self_attn.attention(q2, k2, v2, mask: window_mask, cache: c)
             mixed = _mix_attention(gate, attn_global, attn_local)
 
-            r = layer.self_attn.o_proj.call(mixed.transpose([0, 2, 1, 3]).reshape([b, l, @args.hidden_size]))
+            r = layer.self_attn.o_proj.call(mixed.transpose([0, 2, 1, 3]).reshape([b, l, -1]))
             h = h + r
             r = layer.mlp.call(layer.post_attention_layernorm.call(h))
             h = h + r
@@ -195,27 +199,6 @@ module MlxLm
 
         private
 
-        def _create_attention_mask(h, cache = nil, window_size: nil)
-          n = h.shape[1]
-          return cache.make_mask(n) if cache && cache.respond_to?(:make_mask)
-          return nil if n == 1
-          return _create_causal_mask(n, window_size: window_size) if window_size && n > window_size
-
-          "causal"
-        end
-
-        def _create_causal_mask(n, offset: 0, window_size: nil)
-          mx = MLX::Core
-          rinds = mx.arange(0, offset + n, 1, mx.int32).reshape([1, offset + n])
-          linds = mx.arange(offset, offset + n, 1, mx.int32).reshape([n, 1])
-
-          mask = mx.greater_equal(linds, rinds)
-          if window_size
-            mask = mx.logical_and(mask, mx.less(linds, mx.add(rinds, window_size)))
-          end
-          mask
-        end
-
         def _mix_attention(gate, attn_global, attn_local)
           gate = gate.astype(attn_global.dtype)
           (gate * attn_global) + ((1.0 - gate) * attn_local)
@@ -223,6 +206,21 @@ module MlxLm
       end
 
       class Model < MLX::NN::Module
+        include Shared::DenseSharding
+
+        def shard(group = nil)
+          group ||= MLX::Core::Distributed.init
+          super(group)
+          model.gate_projections.each do |gate|
+            heads = gate.num_heads / group.size
+            start = group.rank * heads
+            gate.weight = gate.weight[start...(start + heads)]
+            gate.bias = gate.bias[start...(start + heads)]
+            gate.num_heads = heads
+          end
+          self
+        end
+
         def initialize(args)
           super()
           @args = args

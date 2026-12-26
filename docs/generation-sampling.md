@@ -1,167 +1,65 @@
-# Generation and Sampling
+# Generation and sampling
 
-[Back to Documentation Index](index.md)
+[Documentation index](index.md)
 
-This page documents the current generation surfaces in `lib/mlx_lm/generate.rb` and sampling/logits processors in `lib/mlx_lm/sample_utils.rb`.
-
-## Primary APIs
+## Decode one prompt
 
 ```ruby
-MlxLm::Generate.generate_step(
-  prompt,
-  model,
-  max_tokens: 256,
-  sampler: nil,
-  logits_processors: nil,
-  max_kv_size: nil,
-  prompt_cache: nil,
-  prefill_step_size: 2048
-) # => Enumerator yielding [token_id, logprobs]
+require "mlx_lm"
 
-MlxLm::Generate.stream_generate(model, tokenizer, prompt, max_tokens: 256, **kwargs)
-# => Enumerator yielding MlxLm::GenerationResponse
-
-MlxLm::Generate.generate(model, tokenizer, prompt, verbose: false, **kwargs)
-# => String
-```
-
-```ruby
-MlxLm::SampleUtils.make_sampler(
-  temp: 0.0,
-  top_p: 0.0,
-  min_p: 0.0,
-  min_tokens_to_keep: 1,
-  top_k: 0
-) # => Proc(logprobs) -> token
-
-MlxLm::SampleUtils.make_logits_processors(repetition_penalty: nil, repetition_context_size: 20)
-# => Array<Proc(tokens, logits) -> logits>
-
-MlxLm::SampleUtils.apply_top_k(logprobs, top_k)
-MlxLm::SampleUtils.apply_top_p(logprobs, top_p)
-MlxLm::SampleUtils.apply_min_p(logprobs, min_p, min_tokens_to_keep = 1)
-MlxLm::SampleUtils.categorical_sampling(logits, temp)
-MlxLm::SampleUtils.make_repetition_penalty(penalty, context_size = 20)
-```
-
-## `generate_step` Behavior
-
-`generate_step` is the low-level token iterator.
-
-- Requires non-empty prompt (`ArgumentError` if empty).
-- Uses `sampler ||= ->(x) { mx.argmax(x, -1) }` (greedy default).
-- Creates/uses prompt cache:
-  - uses provided `prompt_cache` when passed.
-  - otherwise uses `Cache.make_prompt_cache(model, max_kv_size: max_kv_size)`.
-- Prefills prompt in chunks of `prefill_step_size` for all but the last prompt token.
-- Computes logits for the last position, normalizes to log-probabilities, samples next token, and yields per step.
-- Yields `[token_id, logprobs]` where:
-  - `token_id` is `y.item` (Ruby scalar integer).
-  - `logprobs` is a 1D MLX array of vocab log-probabilities.
-- Stops after exactly `max_tokens` yielded tokens.
-
-Logits processor contract:
-
-- Each processor is called as `processor.call(tokens, logits)`.
-- `tokens` is a 1D token history accumulated inside `generate_step`.
-- Processors are applied before log-softmax and sampling.
-
-## `stream_generate` Behavior
-
-`stream_generate` wraps `generate_step` and emits structured responses.
-
-- Accepts prompt as `String`, Ruby token array, or `MLX::Core::Array`.
-- If prompt is a string, encodes it with tokenizer first.
-- Coerces prompt to `MLX::Core.array(..., dtype: uint32)` when needed.
-- Yields `MlxLm::GenerationResponse` with fields:
-  - `text`, `token`, `logprobs`
-  - `prompt_tokens`, `prompt_tps`
-  - `generation_tokens`, `generation_tps`
-  - `peak_memory`, `finish_reason`
-
-Finish behavior:
-
-- If generated token is in `tokenizer.eos_token_ids`, emits one final response with `finish_reason: "stop"` and breaks.
-- Otherwise sets `finish_reason: "length"` only when internal condition `(n + 1) == max_tokens`.
-
-## `generate` Behavior
-
-`generate` iterates `stream_generate`, concatenates `resp.text`, and returns the final string.
-
-- `verbose: true` prints streamed text plus token-per-second summary.
-- `verbose: false` returns string only.
-
-## Sampling Utilities
-
-`make_sampler`:
-
-- `temp == 0.0` returns greedy argmax sampler immediately.
-- `temp > 0` composes filters in this order: top-p, min-p, top-k, then categorical sampling.
-- Filtering is optional and controlled by arguments:
-  - top-p active only when `0 < top_p < 1.0`
-  - min-p active when `min_p != 0.0`
-  - top-k active when `top_k > 0`
-
-`make_logits_processors`:
-
-- Returns `[]` by default.
-- Adds repetition-penalty processor only when `repetition_penalty` is set and non-zero.
-
-`apply_top_k(logprobs, top_k)`:
-
-- Masks non-top-k tokens to `-Infinity`.
-- Requires integer `top_k` with `top_k > 0` and `top_k < vocab_size`.
-
-`apply_top_p(logprobs, top_p)`:
-
-- Computes cumulative probabilities and masks tokens outside retained nucleus set.
-- Returns filtered logprobs with masked positions set to `-Infinity`.
-
-`apply_min_p(logprobs, min_p, min_tokens_to_keep = 1)`:
-
-- Enforces probability floor relative to highest-probability token.
-- Always keeps at least `min_tokens_to_keep` highest tokens.
-
-`categorical_sampling(logits, temp)`:
-
-- Samples with `MLX::Core.categorical(logits * (1.0 / temp))`.
-
-`make_repetition_penalty(penalty, context_size = 20)`:
-
-- Returns processor `(tokens, logits) -> logits`.
-- Uses last `context_size` tokens.
-- Applies penalty by:
-  - multiplying negative logits by `penalty`
-  - dividing non-negative logits by `penalty`
-
-## Example: Sampler + Logits Processors
-
-```ruby
-sampler = MlxLm::SampleUtils.make_sampler(temp: 0.7, top_p: 0.9, top_k: 40)
+model, tokenizer = MlxLm.load("./model")
+sampler = MlxLm::SampleUtils.make_sampler(temp: 0.7, top_p: 0.95, top_k: 40, min_p: 0.02)
 processors = MlxLm::SampleUtils.make_logits_processors(
-  repetition_penalty: 1.1,
-  repetition_context_size: 20
+  repetition_penalty: 1.1, repetition_context_size: 64, frequency_penalty: 0.2
 )
-
-MlxLm::Generate.stream_generate(
-  model,
-  tokenizer,
-  "Explain rotary embeddings simply.",
-  max_tokens: 128,
-  sampler: sampler,
-  logits_processors: processors
-).each do |resp|
-  print resp.text
+MlxLm.stream_generate(
+  model, tokenizer, "A small island", sampler: sampler, logits_processors: processors,
+  max_tokens: 96, stop_words: ["\n\n"], prefill_step_size: 512
+).each do |part|
+  print part.text
 end
 ```
 
-## Caveats
+A prompt can be a string, a Ruby array of token IDs or an MLX array. If it is already a rendered chat prompt, passing token IDs avoids a second pass through the tokenizer. `generate` collects the stream and returns a string. Use `verbose: true` to print text, throughput and peak memory.
 
-- `make_sampler(temp: 0.0, ...)` ignores `top_p`, `min_p`, and `top_k` and always uses greedy argmax.
-- `apply_top_k` currently enforces `top_k < vocab_size` (not `<=`).
-- `make_logits_processors` is opt-in; generation helpers do not auto-attach repetition penalty unless you pass `logits_processors:`.
-- With `generate_step` + logits processors, prefill consumes all prompt tokens except the last token before processor tracking begins; processor token history does not include the full original prompt for prompts longer than one token.
-- Current `stream_generate`/`generate` behavior is off by one for `max_tokens > 1` (they emit up to `max_tokens - 1` responses/tokens in non-EOS paths).
-- `GenerationResponse#peak_memory` is currently fixed to `0.0` (placeholder, not measured memory).
+Each `GenerationResponse` carries `text`, `token`, `logprobs`, `from_draft`, `prompt_tokens`, `generation_tokens`, `prompt_tps`, `generation_tps`, `peak_memory` in GB and `finish_reason`. The final part reports `"length"` at the token limit or `"stop"` on EOS or a stop string. Partial text markers are buffered across tokens. A stop marker is excluded from the text.
 
-[Back to Documentation Index](index.md)
+`max_tokens: -1` continues until a stop condition. For prefill alone, use `Generate.generate_step(..., max_tokens: 0)` with a prompt cache and consume the enumerator. See [cache reuse](cache.md).
+
+## Low-level control
+
+`Generate.generate_step(prompt_ids, model, ...)` yields `[token_id, logprobs]`. Options include a native `stream:`, `prompt_cache:`, `max_kv_size:`, `kv_bits:`, `kv_group_size:`, `quantized_kv_start:` and a `prompt_progress_callback:` that receives the completed and total input token counts.
+
+A model supporting `input_embeddings:` can take an embedding matrix shaped `[length, hidden_size]` with matching prompt IDs or an empty prompt. Speculative decoding requires a compatible vocabulary and trimmable caches for the target and draft models.
+
+```ruby
+draft, = MlxLm.load("./draft")
+MlxLm.stream_generate(model, tokenizer, "A small island", draft_model: draft,
+                       num_draft_tokens: 3, max_tokens: 48).each do |part|
+  print part.text
+end
+```
+
+`Generate.speculative_generate_step` yields `[token_id, logprobs, from_draft]`. The target verifies candidates in one forward pass and both caches roll back rejected tokens. Custom `prompt_cache:` values concatenate the target and draft cache lists in that order.
+
+## Sampling
+
+- `temp: 0.0` selects greedy decoding. For positive temperatures the sampler applies top-p, min-p, XTC and top-k filters in that order when enabled.
+- `top_p` sums probability mass in float32 and keeps ties at the threshold. `min_tokens_to_keep` bounds how many candidates min-p may remove. A positive `top_k` must be smaller than the vocabulary.
+- `xtc_probability` and `xtc_threshold` control exclusion of high-probability candidates. Pass `xtc_special_tokens:` for exceptions.
+- `make_logits_processors` accepts `logit_bias:`, repetition, presence and frequency penalties. Each penalty has a separate context size. Bias keys may be integer IDs or numeric strings.
+
+## Batched and continuous generation
+
+```ruby
+batch = MlxLm.batch_generate(
+  model, tokenizer, ["An ocean", "A forest"], max_tokens: [16, 32],
+  return_token_ids: true, return_prompt_caches: true
+)
+p batch.texts
+p batch.stats.generation_tps
+```
+
+The plain call returns an array of strings in input order. Request `return_stats:`, `return_token_ids:`, `return_logprobs:` or `return_prompt_caches:` for a `BatchResponse` with the requested metadata. `Generate.stream_batch_generate` yields an input index and a generation response per item.
+
+For continuous admission, create a `BatchGenerator` and call `insert` with token arrays. `insert_segments` preserves segment boundaries for prefill. `next` returns progress records and generated tokens. `remove` and `extract_cache` allow continuation elsewhere. Call `close` in an `ensure` block to restore device limits. Batched models need mergeable layer caches and padding-aware masks.

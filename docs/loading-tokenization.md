@@ -1,112 +1,86 @@
-# Loading and Tokenization
+# Loading and tokenization
 
-[Back to Documentation Index](index.md)
+[Documentation index](index.md)
 
-This page documents the current runtime loading and tokenizer flow implemented in `lib/mlx_lm/load_utils.rb`, `lib/mlx_lm/config.rb`, `lib/mlx_lm/weight_utils.rb`, and `lib/mlx_lm/tokenizer_utils.rb`.
+## Read a checkpoint
 
-## Primary APIs
+Keep the files from a single model revision together. For a typical text model, `./model` should contain the following files.
+
+| Files | Purpose |
+| --- | --- |
+| `config.json` | Selects the [architecture](models.md#choose-a-checkpoint) and describes its dimensions and weight format. |
+| `model.safetensors` or a set of shards | Contains the parameters. When `model.safetensors.index.json` is present, the loader reads every shard named by its `weight_map`. Otherwise it reads all `model*.safetensors` files in the directory. |
+| `tokenizer.json` | Required by `MlxLm.load` to encode and decode text. You can load weights alone with `MlxLm::LoadUtils.load_model`. |
+| `tokenizer_config.json`, `chat_template.jinja`, `generation_config.json` | Optional metadata for special tokens, prompt formatting and end-of-sequence IDs. Keep these files when the checkpoint supplies them. |
+
+Load the model, tokenizer and resolved configuration together. Omit `return_config: true` when you only need the first two values.
 
 ```ruby
-MlxLm::LoadUtils.load(model_path, tokenizer_config: nil) # => [model, tokenizer]
-MlxLm::LoadUtils.load_model(model_path)                  # => [model, config]
-MlxLm::LoadUtils.load_tokenizer(model_path)              # => TokenizerWrapper
+require "mlx_lm"
 
-MlxLm::Config.load(model_path)                           # => Hash
-MlxLm::WeightUtils.load_sharded_safetensors(directory)   # => Hash<String, MLX::Core::Array>
-
-MlxLm::TokenizerWrapper.new(path_or_tokenizer, eos_token: nil, eos_token_id: nil)
-MlxLm::StreamingDetokenizer.new(tokenizer_wrapper)
+model, tokenizer, config = MlxLm.load("./model", return_config: true)
+p [config["model_type"], tokenizer.vocab_size, tokenizer.eos_token_ids.to_a]
 ```
 
-## Model Loading Flow
+The loader resolves the architecture, reads tensors with native MLX, applies model-specific weight transformations and creates any quantized modules. Strict loading checks parameter names and shapes. Use `lazy: true` to defer evaluation until the first operation. Reserve `strict: false` for intentional partial loads, where some parameters may retain their initialized values.
 
-`MlxLm::LoadUtils.load` does:
+- `MlxLm::LoadUtils.load_model(path)` returns `[model, config]`. `MlxLm::LoadUtils.load_tokenizer(path)` creates just the tokenizer. Both take a local directory.
+- `model_config:` and `tokenizer_config:` override settings. An `eos_token_id` in `generation_config.json` takes precedence over the value in `config.json`.
+- `adapter_path:` applies `adapter_config.json` and `adapters.safetensors`. Invalid adapter keys or shapes raise an error.
+- `MlxLm::LoadUtils.sharded_load` accepts tensor and pipeline groups. `pipeline_load` selects the default pipeline group. These require model support and a configured MLX distributed environment.
+- Custom architectures declaring `model_file` require an explicit Ruby `get_model_classes:` callable. The loader never executes architecture files supplied by the checkpoint.
 
-1. `load_model(model_path)`
-2. `load_tokenizer(model_path)`
-3. Returns `[model, tokenizer]`
+## Use a Hugging Face snapshot
 
-`load_model(model_path)` flow:
+`MlxLm.load` accepts an `owner/repository` ID as well as a path. Local directories take precedence. For an ID, the default cache is `~/.cache/huggingface/hub`. Setting `HF_HOME` changes it to `$HF_HOME/hub`. Setting `HF_HUB_CACHE` overrides both locations. The default revision is `main`. Pinning a commit keeps the tokenizer and weights reproducible across machines.
 
-1. Loads config via `MlxLm::Config.load(model_path)`.
-2. Resolves classes via `MlxLm::Models.get_classes(config)`.
-3. Builds args via `args_class.from_dict(config)` (unknown keys are ignored; defaults are applied from `BaseModelArgs` fields).
-4. Instantiates model with `model_class.new(model_args)`.
-5. Loads weights via `MlxLm::WeightUtils.load_sharded_safetensors(model_path)`.
-6. If model responds to `sanitize`, applies `weights = model.sanitize(weights)`.
-7. If `config["quantization"]` exists, calls:
-   `MlxLm::Quantize.quantize_model(model, group_size:, bits:, weights:)`
-   with defaults `group_size = 64`, `bits = 4` when missing.
-8. Loads weights with `model.load_weights(weights, strict: false)`.
-9. Returns `[model, config]`.
+```ruby
+require "mlx_lm"
 
-## Config Behavior
+repo = "mlx-community/SmolLM-135M-Instruct-4bit"
+revision = "642e06afe3fab57fd6cc518637c471af0a569e1e"
+model, tokenizer = MlxLm.load(repo, revision: revision, download: true)
+```
 
-`MlxLm::Config.load(model_path)`:
+The explicit `download: true` call invokes the [optional `hf` CLI](installation.md#optional-tools) with its configured credentials. Omit it on subsequent runs to use the cached snapshot offline. If you used `hf download --local-dir ./model`, pass `"./model"` directly. The [troubleshooting guide](troubleshooting.md#checkpoint-errors) covers missing snapshots, shards and tokenizers.
 
-- Requires `config.json`.
-- Optionally reads `generation_config.json`.
-- If `generation_config.json` is present and has `eos_token_id`, it overwrites `config["eos_token_id"]`.
-- If `generation_config.json` is invalid JSON, it is ignored (falls back to `{}`).
-- Preserves all other config fields as-is.
+## Tokenization and templates
 
-## Weights Behavior
+```ruby
+ids = tokenizer.encode("Hello", add_special_tokens: false)
+puts tokenizer.decode(ids)
+messages = [{role: "user", content: "Hello"}]
+prompt = tokenizer.apply_chat_template(messages, tokenize: false)
+puts prompt
+```
 
-`MlxLm::WeightUtils.load_sharded_safetensors(directory)`:
+Use `tokenize: false` to inspect the rendered text. For [generation](generation-sampling.md), the default `tokenize: true` produces token IDs ready to pass to the model.
 
-- Loads `model*.safetensors` files in sorted order.
-- Raises if no matching safetensor file exists.
-- Merges all tensors into one hash keyed by tensor name.
+`encode_batch` and `batch_decode` work with lists. The wrapper exposes `bos_token`, `eos_token`, their IDs and `eos_token_ids`. To add a stop token, call `tokenizer.add_eos_token` with a token or ID from the current vocabulary. A detokenizer is stateful. Obtain one decoder for an entire stream and call `finalize` once to flush remaining bytes.
 
-`MlxLm::WeightUtils.load_safetensors(path)` converts serialized tensor blobs to `MLX::Core::Array` values. It has explicit unpack logic for `F32`, `F16`, `BF16`, `I32`, `I64`, `U8`; unrecognized dtypes fall back to float32 unpacking.
+```ruby
+decoder = tokenizer.detokenizer
+ids.each { |id| print decoder.add_token(id) }
+print decoder.finalize
+```
 
-## Tokenizer Loading Flow
+The built-in default uses ChatML-style markers. DeepSeek V3.2 and Muse Spark have Ruby formatters. A checkpoint may provide `chat_template.jinja` or a template in `tokenizer_config.json`. General templates run in an isolated Python 3 process using Jinja2's immutable sandbox. To use an application-defined Ruby formatter, pass a callable to `TokenizerWrapper.new`.
 
-`MlxLm::LoadUtils.load_tokenizer(model_path)`:
+```ruby
+template = lambda do |messages, add_generation_prompt:, **|
+  lines = messages.map { |m| m.fetch(:content) }
+  lines << "Assistant" if add_generation_prompt
+  lines.join("\n")
+end
+tokenizer = MlxLm::TokenizerWrapper.new("./model", chat_template: template)
+```
 
-1. Requires `tokenizer.json` in the model directory.
-2. Creates a raw tokenizer via `Tokenizers::Tokenizer.from_file`.
-3. Reads `tokenizer_config.json` (if present) and extracts `eos_token` (string or `{"content": ...}` form).
-4. Reads `config.json` (if present) and extracts `eos_token_id`.
-5. Normalizes `eos_token_id` to an array and passes it as override.
-6. Returns `TokenizerWrapper.new(tokenizer, eos_token:, eos_token_id:)`.
+Thinking and tool-call markers can span multiple token IDs. Use `find_think_start`, `rfind_think_end` and the corresponding token arrays when inspecting a prompt. The 14 built-in tool parsers handle FunctionGemma, Gemma 4, GLM 4.7, JSON tools, Kimi K2/K3, Laguna, LongCat, MiniCPM 5, MiniMax M2, Mistral, Muse Spark, Python-style calls and Qwen3 Coder. They parse data and never execute generated functions.
 
-## TokenizerWrapper and StreamingDetokenizer
+## Save a model
 
-`TokenizerWrapper` supports:
+```ruby
+MlxLm::LoadUtils.save("./copy", model, tokenizer, config, max_file_size_gb: 2)
+```
 
-- `encode(text, add_special_tokens: true) -> Array<Integer>`
-- `decode(ids, skip_special_tokens: false) -> String`
-- `eos_token`, `eos_token_id`, `eos_token_ids`
-- `bos_token`, `bos_token_id`
-- `vocab_size`, `id_to_token`, `token_to_id`
-- `detokenizer` (memoized `StreamingDetokenizer`)
-- `has_chat_template`
-
-EOS ID resolution order in `TokenizerWrapper#eos_token_id`:
-
-1. First element of `eos_token_id` override (if provided).
-2. ID looked up from `tokenizer_config.json` `eos_token`.
-3. ID looked up from explicit `eos_token` override.
-4. `nil` if none resolve.
-
-`TokenizerWrapper#eos_token_ids` returns a `Set` containing the override IDs (if any) plus the single resolved `eos_token_id`.
-
-`StreamingDetokenizer` incrementally emits text via:
-
-- `add_token(token_id)` (returns the newly added segment)
-- `finalize` (returns remaining segment)
-- `text` (full accumulated text)
-- `reset`
-
-It decodes the full token buffer each step and returns only the new suffix (`current_text[@prev_text.length..]`).
-
-## Caveats
-
-- `load(model_path, tokenizer_config: nil)` accepts `tokenizer_config:` but does not use it.
-- Loading is local-directory based; there is no built-in Hugging Face download/resolve path in `LoadUtils`.
-- `load` returns `[model, tokenizer]` only; use `load_model` if you also need the merged config hash.
-- `model.load_weights(..., strict: false)` allows partial/non-strict weight loading.
-- `TokenizerWrapper.new(path)` reads `tokenizer.json` + `tokenizer_config.json`, but does not read `config.json` for `eos_token_id` unless you use `LoadUtils.load_tokenizer`.
-
-[Back to Documentation Index](index.md)
+The saved index maps parameter names to native safetensor shards. `Config.save` preserves tagged non-finite numbers, removes `_name_or_path` and drops `vision_config` unless `keep_vision_config: true` is set.

@@ -23,12 +23,25 @@ class OnnxReportTask
   JSON_LINE_RE = /^\s*\[ONNX-JSON\]\s+(?<model>[^:]+):\s+(?<payload>\{.*\})\s*$/.freeze
   SUMMARY_LINE_RE = /(?<runs>\d+)\s+runs,\s+(?<assertions>\d+)\s+assertions,\s+(?<failures>\d+)\s+failures,\s+(?<errors>\d+)\s+errors,\s+(?<skips>\d+)\s+skips/.freeze
 
-  def self.run!
+  def self.run!(suite: "compat")
+    command = case suite
+              when "compat" then COMMAND
+              when "all" then ["bundle", "exec", "rake", "test:all[cpu]"]
+              else raise ArgumentError, "Expected compat or all, got #{suite.inspect}"
+              end
     REPORT_DIR.mkpath
-    output, status = run_compat_suite
-    RAW_OUTPUT_PATH.write(output)
-
+    output, status = run_suite(command)
     models, test_summary, warnings = parse_output(output)
+
+    # Compact snapshots retain every unsupported invocation, without duplicating
+    # thousands of successful node records in JSON and the console transcript.
+    if ENV["ONNX_REPORT_COMPACT"] == "1"
+      models.each_value { |row| row["compat_report"]&.delete("nodes") }
+      statuses = output.each_line.select { |line| line.match?(/^\s*\[ONNX\]/) }.map(&:strip)
+      summary_line = output.each_line.find { |line| line.match?(SUMMARY_LINE_RE) }
+      output = [*statuses.sort, summary_line&.strip].compact.join("\n") + "\n"
+    end
+    RAW_OUTPUT_PATH.write(output)
     model_rows = models.values.sort_by { |entry| entry["model_type"] }
 
     unsupported_union = model_rows
@@ -53,7 +66,7 @@ class OnnxReportTask
 
     report_payload = {
       "generated_at" => Time.now.utc.iso8601,
-      "command" => COMMAND.map { |value| shell_escape(value) }.join(" "),
+      "command" => command.map { |value| shell_escape(value) }.join(" "),
       "exit_status" => status.exitstatus,
       "test_summary" => test_summary,
       "summary" => summary,
@@ -74,10 +87,16 @@ class OnnxReportTask
     puts "- #{MARKDOWN_PATH}"
     puts "Models: #{summary['models_total']} | Missing-op models: #{summary['models_with_missing_ops']} | Unsupported ops: #{unsupported_union.join(', ')}"
 
-    return report_payload if status.success?
+    raise "ONNX suite failed with exit code #{status.exitstatus || 1}" unless status.success?
 
-    exit_code = status.exitstatus || 1
-    raise "ONNX compat suite failed with exit code #{exit_code}"
+    inventory = JSON.parse(REPORT_DIR.join("python_ruby_parity_inventory_snapshot.json").read)
+    expected = inventory.fetch("ruby").fetch("registered_model_keys")
+    missing = expected - models.keys
+    raise "Missing ONNX reports for #{missing.join(', ')}" unless missing.empty?
+    raise "Some models failed to export" unless summary["pass_count"] == model_rows.length
+    raise "Could not parse all ONNX reports" unless warnings.empty? && test_summary
+
+    report_payload
   end
 
   class << self
@@ -116,7 +135,7 @@ class OnnxReportTask
       end
     end
 
-    def run_compat_suite
+    def run_suite(command)
       env = {
         "MLX_DEFAULT_DEVICE" => "cpu",
         "DEVICE" => "cpu",
@@ -126,7 +145,7 @@ class OnnxReportTask
       output = +""
       status = nil
 
-      Open3.popen2e(env, *COMMAND, chdir: ROOT.to_s) do |stdin, stdout_and_stderr, wait_thr|
+      Open3.popen2e(env, *command, chdir: ROOT.to_s) do |stdin, stdout_and_stderr, wait_thr|
         stdin.close
         stdout_and_stderr.each_line do |line|
           unless line.include?("[ONNX-JSON]") || line.include?("[ONNX-INV]")

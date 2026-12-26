@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 module MlxLm
   module Models
     module Phi3small
@@ -26,6 +28,16 @@ module MlxLm
           super
           @num_key_value_heads ||= @num_attention_heads
         end
+      end
+
+      def self.gegelu(x, limit)
+        mx = MLX::Core
+        # The two projections interleave their channels in the checkpoint.
+        branches = x.reshape([*x.shape[0...-1], -1, 2])
+        gate, linear = branches[:ellipsis, 0], branches[:ellipsis, 1]
+        gate = mx.where(mx.isinf(gate), gate, mx.minimum(gate, limit))
+        linear = mx.where(mx.isinf(linear), linear, mx.clip(linear, -limit, limit))
+        gate * mx.sigmoid(gate * 1.702) * (linear + 1.0)
       end
 
       class Attention < MLX::NN::Module
@@ -59,23 +71,37 @@ module MlxLm
           )
 
           @block_sparse = (layer_idx % args.dense_attention_every_n_layers).zero?
+          @block_size = args.blocksparse_block_size
+          @local_blocks = args.blocksparse_num_local_blocks
+          @stride = args.blocksparse_vert_stride
+          if @block_sparse && ![32, 64].include?(@block_size)
+            raise ArgumentError, "Unsupported block size #{@block_size}"
+          end
+        end
+
+        def block_sparse_mask(length, kv_length)
+          mx = MLX::Core
+          kv_blocks = (kv_length + @block_size - 1) / @block_size
+          q_blocks = (length + @block_size - 1) / @block_size
+          rows = mx.arange(kv_blocks - q_blocks, kv_blocks).reshape(1, -1, 1)
+          columns = mx.arange(kv_blocks).reshape(1, 1, -1)
+          heads = mx.arange(1, @n_heads + 1).reshape(-1, 1, 1)
+          stripes = mx.equal(mx.remainder(columns + heads, @stride), 0)
+          local = mx.less(rows - columns, @local_blocks)
+          blocks = mx.logical_and(mx.greater_equal(rows, columns), mx.logical_or(local, stripes))
+          blocks = blocks.reshape(@n_kv_heads, @n_q_per_kv, q_blocks, kv_blocks)
+          dense = mx.repeat(mx.repeat(blocks, @block_size, -1), @block_size, -2)
+          [blocks, dense[:ellipsis, -length.., 0...kv_length]]
         end
 
         def call(x, mask: nil, cache: nil)
           mx = MLX::Core
           b, l, _d = x.shape
 
-          qkv = query_key_value.call(x)
-          q_size = @n_heads * @head_dim
-          k_size = @n_kv_heads * @head_dim
-
-          queries = mx.split(qkv, [q_size, q_size + k_size], -1)[0]
-          keys = mx.split(qkv, [q_size, q_size + k_size], -1)[1]
-          values = mx.split(qkv, [q_size + k_size], -1)[1]
-
-          queries = queries.reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
-          keys = keys.reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
-          values = values.reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
+          qkv = query_key_value.call(x).reshape(b, l, @n_kv_heads, @n_q_per_kv + 2, @head_dim)
+          queries = qkv[:ellipsis, 0...-2, :all].reshape(b, l, @n_heads, @head_dim).transpose([0, 2, 1, 3])
+          keys = qkv[:ellipsis, -2, :all].transpose([0, 2, 1, 3])
+          values = qkv[:ellipsis, -1, :all].transpose([0, 2, 1, 3])
 
           if cache
             queries = rope.call(queries, offset: cache.offset)
@@ -86,9 +112,35 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = if @block_sparse
+            block_sparse_attention(queries, keys, values, cache, mask)
+          else
+            Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
+          end
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           dense.call(output)
+        end
+
+        private
+
+        def block_sparse_attention(queries, keys, values, cache, mask)
+          mx = MLX::Core
+          batch, _, length, = queries.shape
+          if cache.respond_to?(:bits)
+            keys, values = [keys, values].map do |state|
+              mx.dequantize(*state, group_size: cache.group_size, bits: cache.bits)
+            end
+          end
+          _, permitted = block_sparse_mask(length, keys.shape[-2])
+          grouped = (queries * @scale).reshape(batch, @n_kv_heads, @n_q_per_kv, length, @head_dim)
+          scores = mx.matmul(grouped, mx.expand_dims(keys, 2).swapaxes(-1, -2))
+          if mask
+            mask = mx.expand_dims(mask, -3) if mask.ndim == 4
+            scores = scores + mask
+          end
+          scores = mx.where(permitted, scores, -Float::INFINITY)
+          out = mx.matmul(mx.softmax(scores, axis: -1, precise: true), mx.expand_dims(values, 2))
+          out.reshape(batch, @n_heads, length, @head_dim)
         end
       end
 
@@ -97,16 +149,13 @@ module MlxLm
           super()
           dim = args.hidden_size
           @hidden_dim = args.ff_intermediate_size
+          @limit = args.gegelu_limit
           self.up_proj = MLX::NN::Linear.new(dim, 2 * @hidden_dim)
           self.down_proj = MLX::NN::Linear.new(@hidden_dim, dim)
         end
 
         def call(x)
-          mx = MLX::Core
-          x = up_proj.call(x)
-          a_gelu, a_linear = mx.split(x, [@hidden_dim], -1)
-          out_gelu = a_gelu * mx.sigmoid(1.702 * a_gelu)
-          down_proj.call(out_gelu * (a_linear + 1.0))
+          down_proj.call(Phi3small.gegelu(up_proj.call(x), @limit))
         end
       end
 
@@ -141,7 +190,7 @@ module MlxLm
           h = h * @args.mup_embedding_multiplier if @args.mup_embedding_multiplier
 
           layer_cache = cache || [nil] * layers.length
-          mask = _create_attention_mask(h, layer_cache[0])
+          mask = Models.create_attention_mask(h, layer_cache[0], return_array: true)
 
           layers.each_with_index do |layer, layer_idx|
             h = layer.call(h, mask: mask, cache: layer_cache[layer_idx])
@@ -149,30 +198,24 @@ module MlxLm
 
           final_layernorm.call(h)
         end
-
-        private
-
-        def _create_attention_mask(h, cache)
-          n = h.shape[1]
-          return cache.make_mask(n) if cache && cache.respond_to?(:make_mask)
-          return nil if n == 1
-
-          "causal"
-        end
       end
 
       class Model < MLX::NN::Module
+        DUMMY_TOKEN_IDS = ([100_256, 100_258, 100_259, 100_260, 100_264, 100_265] + (100_267...100_352).to_a).freeze
+
         def initialize(args)
           super()
           @args = args
           self.model_type = args.model_type
           self.model = Phi3Model.new(args)
+          @dummy_tokens = DUMMY_TOKEN_IDS.select { |id| id < args.vocab_size }
         end
 
         def call(inputs, cache: nil)
           out = model.call(inputs, cache: cache)
           out = model.embed_tokens.as_linear(out)
           out = out / @args.mup_width_multiplier if @args.mup_width_multiplier
+          out[:ellipsis, @dummy_tokens] = -Float::INFINITY unless @dummy_tokens.empty?
           out
         end
 

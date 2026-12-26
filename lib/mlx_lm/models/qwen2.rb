@@ -1,3 +1,7 @@
+require_relative "base"
+require_relative "rope_utils"
+require_relative "shared/dense_sharding"
+
 module MlxLm
   module Models
     module Qwen2
@@ -25,6 +29,8 @@ module MlxLm
       end
 
       class Attention < MLX::NN::Module
+        attr_accessor :n_heads, :n_kv_heads
+
         def initialize(args)
           super()
           dim = args.hidden_size
@@ -39,15 +45,13 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: true)
           self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: false)
 
-          self.rope = MLX::NN::RoPE.new(
-            @head_dim,
-            traditional: args.rope_traditional,
-            base: args.rope_theta
+          self.rope = Models.initialize_rope(
+            @head_dim, args.rope_theta, args.rope_traditional, args.rope_scaling,
+            max_position_embeddings: args.max_position_embeddings
           )
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
           queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
@@ -63,7 +67,9 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(
+            queries, keys, values, cache: cache, scale: @scale, mask: mask
+          )
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -103,6 +109,8 @@ module MlxLm
       end
 
       class Qwen2Model < MLX::NN::Module
+        include Shared::Pipeline
+
         def initialize(args)
           super()
           @args = args
@@ -111,33 +119,32 @@ module MlxLm
           self.norm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
         end
 
-        def call(inputs, cache: nil)
-          h = embed_tokens.call(inputs)
-          layer_cache = cache || [nil] * layers.length
-
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
-
-          layers.each_with_index do |layer, i|
-            h = layer.call(h, mask: mask, cache: layer_cache[i])
+        def call(inputs, cache: nil, input_embeddings: nil)
+          h = input_embeddings || embed_tokens.call(inputs)
+          mask = Models.create_attention_mask(h, cache&.first)
+          h = receive_hidden(h)
+          pipeline_layers.each_with_index do |layer, i|
+            h = layer.call(h, mask: mask, cache: cache&.[](i))
           end
-
-          norm.call(h)
+          norm.call(send_hidden(h, cache&.last))
         end
       end
 
       class Model < MLX::NN::Module
+        include Shared::DenseSharding
+
         def initialize(args)
           super()
           @args = args
+          self.model_type = args.model_type
           self.model = Qwen2Model.new(args)
           unless args.tie_word_embeddings
             self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)
           end
         end
 
-        def call(inputs, cache: nil)
-          out = model.call(inputs, cache: cache)
+        def call(inputs, cache: nil, input_embeddings: nil)
+          out = model.call(inputs, cache: cache, input_embeddings: input_embeddings)
           if @args.tie_word_embeddings
             model.embed_tokens.as_linear(out)
           else
@@ -151,9 +158,7 @@ module MlxLm
           result
         end
 
-        def layers
-          model.layers
-        end
+        def layers = model.pipeline_layers
       end
 
       Models.register("qwen2", Model, ModelArgs)

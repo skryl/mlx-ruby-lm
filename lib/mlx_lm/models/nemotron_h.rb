@@ -1,24 +1,40 @@
-require_relative "falcon_h1"
+# frozen_string_literal: true
+
+require_relative "activations"
+require_relative "shared/decoder"
+require_relative "shared/experts"
+require_relative "shared/mamba2"
 
 module MlxLm
   module Models
     module NemotronH
-      class ModelArgs < FalconH1::ModelArgs
+      class ModelArgs < BaseModelArgs
         field :model_type, default: "nemotron_h"
-        field :tie_word_embeddings, default: false
-        field :mamba_num_heads, default: nil
-        field :mamba_head_dim, default: nil
-        field :mamba_proj_bias, default: nil
-        field :ssm_state_size, default: nil
-        field :conv_kernel, default: nil
-        field :n_groups, default: nil
-        field :mlp_bias, default: nil
-        field :layer_norm_epsilon, default: nil
-        field :use_bias, default: nil
-        field :use_conv_bias, default: nil
+        field :vocab_size
+        field :hidden_size
+        field :intermediate_size
+        field :max_position_embeddings
+        field :num_attention_heads
+        field :num_key_value_heads
+        field :attention_bias
+        field :mamba_num_heads
+        field :mamba_head_dim
+        field :mamba_proj_bias
+        field :ssm_state_size
+        field :conv_kernel
+        field :n_groups
+        field :mlp_bias
+        field :layer_norm_epsilon
+        field :use_bias
+        field :use_conv_bias
         field :hybrid_override_pattern, default: nil
+        field :layers_block_type, default: nil
+        field :layer_types, default: nil
+        field :num_hidden_layers, default: nil
+        field :head_dim, default: nil
         field :moe_intermediate_size, default: nil
         field :moe_shared_expert_intermediate_size, default: nil
+        field :moe_latent_size, default: nil
         field :n_group, default: nil
         field :n_routed_experts, default: nil
         field :n_shared_experts, default: nil
@@ -30,179 +46,246 @@ module MlxLm
         field :time_step_min, default: nil
         field :time_step_max, default: nil
 
+        BLOCK_TYPES = {
+          "full_attention" => "*", "linear_attention" => "M", "moe" => "E", "mlp" => "-",
+          "attention" => "*", "mamba" => "M", "conv" => "M",
+        }.freeze
+
         def initialize(**kwargs)
           super
-
-          @mamba_d_conv = @conv_kernel if kwargs.key?(:conv_kernel) && !kwargs.key?(:mamba_d_conv) && !@conv_kernel.nil?
-          @rms_norm_eps = @layer_norm_epsilon if kwargs.key?(:layer_norm_epsilon) && !kwargs.key?(:rms_norm_eps) && !@layer_norm_epsilon.nil?
+          @time_step_limit ||= [0.0, Float::INFINITY]
           @num_attention_heads ||= @mamba_num_heads
-          @head_dim ||= @mamba_head_dim
-
-          pattern = _hybrid_pattern_array
-          @hybrid_override_pattern = pattern unless pattern.nil?
-          @hybrid_override_pattern ||= _default_hybrid_pattern
-
-          if @num_hidden_layers.nil? && @hybrid_override_pattern.is_a?(Array) && !@hybrid_override_pattern.empty?
-            @num_hidden_layers = @hybrid_override_pattern.length
-          end
-
           @num_key_value_heads ||= @num_attention_heads
-          @mamba_d_conv ||= 4
-          @block_types ||= _to_block_types(@hybrid_override_pattern)
-        end
+          @head_dim ||= @hidden_size / @num_attention_heads if @hidden_size && @num_attention_heads
+          @conv_kernel ||= 4
+          @n_groups ||= 1
+          @ssm_state_size ||= 128
+          @layer_norm_epsilon ||= 1e-5
+          @n_group ||= 1
+          @topk_group ||= @n_group
+          @routed_scaling_factor ||= 1.0
 
-        def to_falcon_h1_dict
-          hidden_size = @hidden_size
-          attention_heads = @num_attention_heads
-          inferred_head_dim = if !@head_dim.nil?
-            @head_dim
-          elsif !@mamba_head_dim.nil?
-            @mamba_head_dim
-          elsif !hidden_size.nil? && attention_heads.to_i > 0
-            hidden_size / attention_heads
-          else
-            64
+          block_types = @layers_block_type || @layer_types
+          @hybrid_override_pattern ||= block_types&.map do |type|
+            BLOCK_TYPES.fetch(type) { raise ArgumentError, "Unsupported layers_block_type #{type.inspect}" }
+          end
+          unless @hybrid_override_pattern
+            raise ArgumentError, "Expected layers_block_type, layer_types or hybrid_override_pattern"
           end
 
-          {
-            "model_type" => @model_type,
-            "attention_bias" => @attention_bias,
-            "head_dim" => inferred_head_dim,
-            "hidden_size" => hidden_size,
-            "intermediate_size" => @intermediate_size || @moe_shared_expert_intermediate_size || hidden_size.to_i * 2,
-            "max_position_embeddings" => @max_position_embeddings,
-            "mamba_d_conv" => @mamba_d_conv,
-            "num_attention_heads" => attention_heads,
-            "num_hidden_layers" => @num_hidden_layers,
-            "num_key_value_heads" => @num_key_value_heads,
-            "rms_norm_eps" => @rms_norm_eps || @layer_norm_epsilon || 1e-5,
-            "rope_theta" => @rope_theta,
-            "vocab_size" => @vocab_size,
-            "tie_word_embeddings" => @tie_word_embeddings,
-            "attention_window_size" => @attention_window_size,
-            "block_types" => @block_types,
-          }
+          @hybrid_override_pattern = @hybrid_override_pattern.chars if @hybrid_override_pattern.is_a?(String)
+          @num_hidden_layers = @hybrid_override_pattern.length
+        end
+      end
+
+      class MambaRMSNormGated < MLX::NN::Module
+        def initialize(hidden_size, eps:, group_size:)
+          super()
+          @eps = eps
+          @group_size = group_size
+          self.weight = MLX::Core.ones([hidden_size])
         end
 
-        private
-
-        def _hybrid_pattern_array
-          return nil if @hybrid_override_pattern.nil?
-          return @hybrid_override_pattern if @hybrid_override_pattern.is_a?(Array)
-          return @hybrid_override_pattern.chars if @hybrid_override_pattern.is_a?(String)
-
-          nil
+        def call(x, gate = nil)
+          mx = MLX::Core
+          x = Activations.swiglu(gate, x) if gate
+          grouped = mx.unflatten(x, -1, [-1, @group_size])
+          weight * mx.rms_norm(grouped, nil, @eps).reshape(x.shape)
         end
+      end
 
-        def _default_hybrid_pattern
-          count = @num_hidden_layers.to_i
-          return nil if count <= 0
-
-          Array.new(count) { |idx| idx.even? ? "*" : "M" }
-        end
-
-        def _to_block_types(pattern)
-          return @block_types if @block_types.is_a?(Array) && !@block_types.empty?
-          return nil unless pattern.is_a?(Array) && !pattern.empty?
-
-          pattern.map do |block_type|
-            case block_type.to_s
-            when "*"
-              "attention"
-            else
-              "recurrent"
-            end
+      class NemotronHMamba2Mixer < Shared::Mamba2Mixer
+        def initialize(args)
+          super(args, heads: args.mamba_num_heads, head_dim: args.mamba_head_dim,
+                groups: args.n_groups, state_dim: args.ssm_state_size,
+                kernel: args.conv_kernel, conv_bias: args.use_conv_bias) do |dim|
+            MambaRMSNormGated.new(dim, eps: args.layer_norm_epsilon, group_size: dim / args.n_groups)
           end
         end
       end
 
-      class Model < MLX::NN::Module
+      class NemotronHAttention < Shared::QKNormAttention
         def initialize(args)
-          super()
-          @args = args
-          self.model_type = args.model_type
-          self.wrapped_model = FalconH1::Model.new(
-            FalconH1::ModelArgs.from_dict(args.to_falcon_h1_dict)
-          )
-        end
-
-        def call(inputs, cache: nil)
-          wrapped_model.call(inputs, cache: cache)
-        end
-
-        def sanitize(weights)
-          normalized = weights.is_a?(Hash) ? weights.dup : weights.to_h
-          _stack_experts!(normalized)
-
-          remapped = {}
-          normalized.each do |key, value|
-            remapped[_remap_weight_key(key)] = value
-          end
-
-          wrapped_model.sanitize(remapped)
-        end
-
-        def layers
-          wrapped_model.layers
-        end
-
-        def make_cache
-          return nil unless wrapped_model.respond_to?(:make_cache)
-
-          wrapped_model.make_cache
+          super(args, qkv_bias: args.attention_bias, output_bias: args.attention_bias, norm: nil)
         end
 
         private
 
-        def _stack_experts!(weights)
-          mx = MLX::Core
-          grouped = Hash.new { |h, k| h[k] = [] }
-          pattern = /\A(backbone\.layers\.\d+\.mixer|model\.layers(?:\.layers)?\.\d+\.mixer)\.experts\.(\d+)\.(up_proj|down_proj)\.(weight|bias|scales|biases)\z/
+        def normalize_qk(q, k)
+          [q, k]
+        end
+      end
 
-          weights.keys.each do |key|
-            match = pattern.match(key)
-            next unless match
+      class NemotronHMLP < MLX::NN::Module
+        def initialize(args, intermediate_size: nil)
+          super()
+          dim = intermediate_size || args.intermediate_size
+          self.up_proj = MLX::NN::Linear.new(args.hidden_size, dim, bias: args.mlp_bias)
+          self.down_proj = MLX::NN::Linear.new(dim, args.hidden_size, bias: args.mlp_bias)
+        end
 
-            prefix = match[1]
-            expert_idx = match[2].to_i
-            projection = match[3]
-            param = match[4]
-            grouped[[prefix, projection, param]] << [expert_idx, key]
+        def call(x)
+          down_proj.call(MLX::NN.relu2(up_proj.call(x)))
+        end
+      end
+
+      def self.group_expert_select(gates, bias, top_k, n_group, topk_group, routed_scaling_factor, norm_topk_prob)
+        mx = MLX::Core
+        scores = mx.sigmoid(gates.astype(mx.float32))
+        indices, weights = Shared::Experts.select(
+          scores, top_k, bias: bias, n_group: n_group, topk_group: topk_group,
+          mask_value: 0.0, normalize: top_k > 1 && norm_topk_prob
+        )
+        [indices, weights * routed_scaling_factor]
+      end
+
+      class MoEGate < MLX::NN::Module
+        def initialize(args)
+          super()
+          @args = args
+          self.weight = MLX::Core.zeros([args.n_routed_experts, args.hidden_size])
+          self.e_score_correction_bias = MLX::Core.zeros([args.n_routed_experts])
+        end
+
+        def call(x)
+          NemotronH.group_expert_select(
+            MLX::Core.matmul(x, weight.T), e_score_correction_bias, @args.num_experts_per_tok,
+            @args.n_group, @args.topk_group, @args.routed_scaling_factor, @args.norm_topk_prob
+          )
+        end
+      end
+
+      class NemotronHMoE < MLX::NN::Module
+        def initialize(args)
+          super()
+          latent = args.moe_latent_size
+          self.switch_mlp = SwitchLayers::SwitchMLP.new(
+            latent || args.hidden_size, args.moe_intermediate_size, args.n_routed_experts,
+            activation: MLX::NN::ReLU2.new
+          )
+          self.gate = MoEGate.new(args)
+          if args.n_shared_experts
+            self.shared_experts = NemotronHMLP.new(args, intermediate_size: args.moe_shared_expert_intermediate_size)
           end
-
-          grouped.each do |(prefix, projection, param), entries|
-            next if entries.empty?
-
-            stacked = entries.sort_by(&:first).map { |_, key| weights.delete(key) }
-            target = projection == "up_proj" ? "fc1" : "fc2"
-            weights["#{prefix}.switch_mlp.#{target}.#{param}"] = mx.stack(stacked)
+          if latent
+            self.fc1_latent_proj = MLX::NN::Linear.new(args.hidden_size, latent, bias: args.mlp_bias)
+            self.fc2_latent_proj = MLX::NN::Linear.new(latent, args.hidden_size, bias: args.mlp_bias)
           end
         end
 
-        def _remap_weight_key(key)
-          mapped = key.dup
-          mapped = mapped.gsub("backbone.embeddings.", "model.embed_tokens.")
-          mapped = mapped.gsub("backbone.norm_f.", "model.final_layernorm.")
-          mapped = mapped.gsub("backbone.layers.", "model.layers.")
-          mapped = mapped.gsub("model.layers.layers.", "model.layers.")
+        def call(x)
+          indices, scores = gate.call(x)
+          latent = self[:fc1_latent_proj] ? fc1_latent_proj.call(x) : x
+          y = switch_mlp.call(latent, indices)
+          y = (y * MLX::Core.expand_dims(scores, -1)).sum(axis: -2).astype(y.dtype)
+          y = fc2_latent_proj.call(y) if self[:fc2_latent_proj]
+          self[:shared_experts] ? y + shared_experts.call(x) : y
+        end
+      end
 
-          mapped = mapped.gsub(/\.layers\.(\d+)\.norm\./) { ".layers.#{$1}.input_layernorm." }
+      class NemotronHBlock < MLX::NN::Module
+        attr_reader :block_type
 
-          mapped = mapped.gsub(".mixer.conv1d.", ".mamba.conv1d.")
-          mapped = mapped.gsub(".mixer.in_proj.", ".mamba.in_proj.")
-          mapped = mapped.gsub(".mixer.out_proj.", ".mamba.out_proj.")
-          mapped = mapped.gsub(".mixer.q_proj.", ".self_attn.q_proj.")
-          mapped = mapped.gsub(".mixer.k_proj.", ".self_attn.k_proj.")
-          mapped = mapped.gsub(".mixer.v_proj.", ".self_attn.v_proj.")
-          mapped = mapped.gsub(".mixer.o_proj.", ".self_attn.o_proj.")
-          mapped = mapped.gsub(".mixer.gate.", ".feed_forward.router.")
-          mapped = mapped.gsub(".mixer.switch_mlp.fc1.", ".feed_forward.switch_mlp.up_proj.")
-          mapped = mapped.gsub(".mixer.switch_mlp.fc2.", ".feed_forward.switch_mlp.down_proj.")
-          mapped = mapped.gsub(".mixer.shared_experts.up_proj.", ".feed_forward.up_proj.")
-          mapped = mapped.gsub(".mixer.shared_experts.down_proj.", ".feed_forward.down_proj.")
-          mapped = mapped.gsub(".mixer.up_proj.", ".feed_forward.up_proj.")
-          mapped = mapped.gsub(".mixer.down_proj.", ".feed_forward.down_proj.")
-          mapped
+        def initialize(args, block_type)
+          super()
+          @block_type = block_type
+          self.norm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.layer_norm_epsilon)
+          self.mixer = case block_type
+          when "M" then NemotronHMamba2Mixer.new(args)
+          when "*" then NemotronHAttention.new(args)
+          when "-" then NemotronHMLP.new(args)
+          when "E" then NemotronHMoE.new(args)
+          else raise ArgumentError, "Unsupported block type #{block_type.inspect}"
+          end
+        end
+
+        def cacheable?
+          @block_type == "M" || @block_type == "*"
+        end
+
+        def call(x, mask: nil, cache: nil)
+          h = norm.call(x)
+          x + (cacheable? ? mixer.call(h, mask: mask, cache: cache) : mixer.call(h))
+        end
+      end
+
+      class NemotronHModel < MLX::NN::Module
+        def initialize(args)
+          super()
+          self.embeddings = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
+          self.layers = args.hybrid_override_pattern.map { |type| NemotronHBlock.new(args, type) }
+          self.norm_f = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.layer_norm_epsilon)
+          cached = layers.select(&:cacheable?).map(&:block_type)
+          @fa_idx = cached.index("*")
+          @ssm_idx = cached.index("M")
+        end
+
+        def call(inputs, cache: nil, input_embeddings: nil)
+          h = input_embeddings || embeddings.call(inputs)
+          attention_mask = Models.create_attention_mask(h, cache&.[](@fa_idx)) if @fa_idx
+          ssm_mask = Models.create_ssm_mask(h, cache&.[](@ssm_idx)) if @ssm_idx
+          index = 0
+          layers.each do |layer|
+            if layer.cacheable?
+              mask = layer.block_type == "*" ? attention_mask : ssm_mask
+              h = layer.call(h, mask: mask, cache: cache&.[](index))
+              index += 1
+            else
+              h = layer.call(h)
+            end
+          end
+          norm_f.call(h)
+        end
+      end
+
+      class Model < MLX::NN::Module
+        attr_reader :args
+
+        def initialize(args)
+          super()
+          @args = args
+          self.model_type = args.model_type
+          self.backbone = NemotronHModel.new(args)
+          self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)
+        end
+
+        def call(inputs, cache: nil, input_embeddings: nil)
+          lm_head.call(backbone.call(inputs, cache: cache, input_embeddings: input_embeddings))
+        end
+
+        def layers
+          backbone.layers
+        end
+
+        def make_cache
+          layers.filter_map do |layer|
+            case layer.block_type
+            when "M" then ArraysCache.new(2)
+            when "*" then KVCache.new
+            end
+          end
+        end
+
+        def sanitize(weights)
+          result = {}
+          weights.each do |key, value|
+            next if key.start_with?("mtp.")
+
+            value = value.moveaxis(2, 1) if key.end_with?("conv1d.weight") && value.shape[-1] != 1
+            result[key] = value
+          end
+
+          args.num_hidden_layers.times do |i|
+            Shared::Experts.stack!(
+              result, "backbone.layers.#{i}.mixer", args.n_routed_experts,
+              projections: { "down_proj" => "fc2", "up_proj" => "fc1" }, suffixes: %w[weight bias scales biases]
+            )
+          end
+          result
+        end
+
+        def cast_predicate
+          ->(key) { !key.include?("e_score_correction_bias") && !key.include?("A_log") }
         end
       end
 

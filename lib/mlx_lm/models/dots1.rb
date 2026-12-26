@@ -1,6 +1,8 @@
+# frozen_string_literal: true
+
 require_relative "activations"
 require_relative "rope_utils"
-require_relative "switch_layers"
+require_relative "shared/experts"
 
 module MlxLm
   module Models
@@ -51,10 +53,10 @@ module MlxLm
           @head_dim = args.head_dim
           @scale = @head_dim**(-0.5)
 
-          self.q_proj = MLX::NN::Linear.new(dim, @n_heads * @head_dim, bias: args.attention_bias)
-          self.k_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: args.attention_bias)
-          self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: args.attention_bias)
-          self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: args.attention_bias)
+          self.q_proj = MLX::NN::Linear.new(dim, @n_heads * @head_dim, bias: false)
+          self.k_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: false)
+          self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: false)
+          self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: false)
 
           self.q_norm = MLX::NN::RMSNorm.new(@head_dim, eps: args.rms_norm_eps)
           self.k_norm = MLX::NN::RMSNorm.new(@head_dim, eps: args.rms_norm_eps)
@@ -68,7 +70,6 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
           queries = q_proj.call(x)
@@ -88,10 +89,20 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
+      end
+
+      def self.group_expert_select(gates, bias, top_k, n_group, topk_group, routed_scaling_factor, norm_topk_prob)
+        mx = MLX::Core
+        scores = mx.sigmoid(gates.astype(mx.float32))
+        indices, weights = Shared::Experts.select(
+          scores, top_k, bias: bias, n_group: n_group, topk_group: topk_group,
+          mask_value: 0.0, normalize: top_k > 1 && norm_topk_prob, epsilon: 0.0
+        )
+        [indices, weights * routed_scaling_factor]
       end
 
       class Dots1TopkRouter < MLX::NN::Module
@@ -109,25 +120,10 @@ module MlxLm
         end
 
         def call(x)
-          mx = MLX::Core
-
-          gates = mx.matmul(x, mx.transpose(weight))
-          scores = mx.sigmoid(gates.astype(mx.float32))
-          scores = scores + e_score_correction_bias.reshape([1, 1, @n_routed_experts])
-
-          k = [[@top_k.to_i, 1].max, @n_routed_experts].min
-          inds = mx.stop_gradient(mx.argpartition(scores * -1.0, k - 1, -1))
-          take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
-
-          selected_scores = mx.take_along_axis(mx.sigmoid(gates.astype(mx.float32)), inds, -1)
-          if k > 1 && @norm_topk_prob
-            denom = mx.expand_dims(mx.sum(selected_scores, -1), -1)
-            selected_scores = selected_scores / denom
-          end
-          selected_scores = selected_scores * @routed_scaling_factor.to_f
-
-          [inds, selected_scores.astype(gates.dtype)]
+          Dots1.group_expert_select(
+            MLX::Core.matmul(x, weight.T), e_score_correction_bias, @top_k,
+            @n_group, @topk_group, @routed_scaling_factor, @norm_topk_prob
+          )
         end
       end
 
@@ -154,8 +150,7 @@ module MlxLm
           self.experts = SwitchLayers::SwitchGLU.new(
             args.hidden_size,
             args.moe_intermediate_size,
-            args.n_routed_experts,
-            bias: args.mlp_bias
+            args.n_routed_experts
           )
           self.gate = Dots1TopkRouter.new(args)
 
@@ -171,7 +166,7 @@ module MlxLm
           mx = MLX::Core
           inds, scores = gate.call(x)
           y = experts.call(x, inds)
-          y = mx.sum(y * mx.expand_dims(scores.astype(y.dtype), -1), -2)
+          y = mx.sum(y * mx.expand_dims(scores, -1), -2).astype(y.dtype)
 
           y = y + shared_experts.call(x) if @n_shared_experts && @n_shared_experts > 0
           y
@@ -210,23 +205,13 @@ module MlxLm
         def call(inputs, cache: nil)
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
-          mask = _create_attention_mask(h, layer_cache[0])
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, layer_idx|
             h = layer.call(h, mask: mask, cache: layer_cache[layer_idx])
           end
 
           norm.call(h)
-        end
-
-        private
-
-        def _create_attention_mask(h, cache)
-          n = h.shape[1]
-          return cache.make_mask(n) if cache && cache.respond_to?(:make_mask)
-          return nil if n == 1
-
-          "causal"
         end
       end
 
@@ -254,30 +239,9 @@ module MlxLm
           result = weights.dup
           result.delete("lm_head.weight") if @args.tie_word_embeddings
 
-          experts_count = @args.n_routed_experts.to_i
-          if experts_count > 0
-            mx = MLX::Core
-            @args.num_hidden_layers.times do |layer_idx|
-              next if layer_idx < @args.first_k_dense_replace
-
-              prefix = "model.layers.#{layer_idx}.mlp"
-              %w[gate_proj down_proj up_proj].each do |projection|
-                %w[weight scales biases].each do |param|
-                  first_key = "#{prefix}.experts.0.#{projection}.#{param}"
-                  next unless result.key?(first_key)
-
-                  expert_keys = (0...experts_count).map do |expert_idx|
-                    "#{prefix}.experts.#{expert_idx}.#{projection}.#{param}"
-                  end
-                  next unless expert_keys.all? { |key| result.key?(key) }
-
-                  stacked = expert_keys.map { |key| result.delete(key) }
-                  result["#{prefix}.experts.#{projection}.#{param}"] = mx.stack(stacked)
-                end
-              end
-            end
+          (@args.first_k_dense_replace...@args.num_hidden_layers).each do |i|
+            Shared::Experts.stack!(result, "model.layers.#{i}.mlp", @args.n_routed_experts, target: "experts")
           end
-
           result.reject { |k, _| k.include?("rotary_emb.inv_freq") }
         end
 

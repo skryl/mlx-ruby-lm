@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 module MlxLm
   module Models
     module GPTNeoX
@@ -27,16 +29,16 @@ module MlxLm
           super()
           dim = args.hidden_size
           @n_heads = args.num_attention_heads
-          @n_kv_heads = args.num_key_value_heads
+          unless @n_heads.positive? && (dim % @n_heads).zero?
+            raise ArgumentError, "hidden_size must be divisible by num_attention_heads"
+          end
           @head_dim = dim / @n_heads
           @scale = @head_dim**(-0.5)
 
           # Partial rotary: only apply RoPE to rotary_pct fraction of head_dim
           rope_dim = (args.rotary_pct * @head_dim).to_i
 
-          # Combined QKV projection
-          total_qkv = (@n_heads + 2 * @n_kv_heads) * @head_dim
-          self.query_key_value = MLX::NN::Linear.new(dim, total_qkv, bias: true)
+          self.query_key_value = MLX::NN::Linear.new(dim, 3 * dim, bias: true)
           self.dense = MLX::NN::Linear.new(dim, dim, bias: true)
 
           self.rope = MLX::NN::RoPE.new(
@@ -50,16 +52,9 @@ module MlxLm
           mx = MLX::Core
           b, l, _d = x.shape
 
-          qkv = query_key_value.call(x)
-
-          # Split into Q, K, V
-          q_size = @n_heads * @head_dim
-          kv_size = @n_kv_heads * @head_dim
-          queries, keys, values = mx.split(qkv, [q_size, q_size + kv_size], 2)
-
-          queries = queries.reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
-          keys = keys.reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
-          values = values.reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
+          # Each head stores its own [query, key, value] triplet.
+          qkv = query_key_value.call(x).reshape(b, l, @n_heads, 3 * @head_dim)
+          queries, keys, values = mx.split(qkv, 3, -1).map { |part| part.swapaxes(1, 2) }
 
           if cache
             queries = rope.call(queries, offset: cache.offset)
@@ -70,7 +65,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           dense.call(output)
         end
@@ -91,21 +86,19 @@ module MlxLm
       class TransformerBlock < MLX::NN::Module
         def initialize(args)
           super()
-          self.self_attn = Attention.new(args)
+          self.attention = Attention.new(args)
           self.mlp = MLP.new(args.hidden_size, args.intermediate_size)
           self.input_layernorm = MLX::NN::LayerNorm.new(args.hidden_size, eps: args.layer_norm_eps)
           @use_parallel_residual = args.use_parallel_residual
-          unless @use_parallel_residual
-            self.post_attention_layernorm = MLX::NN::LayerNorm.new(args.hidden_size, eps: args.layer_norm_eps)
-          end
+          self.post_attention_layernorm = MLX::NN::LayerNorm.new(args.hidden_size, eps: args.layer_norm_eps)
         end
 
         def call(x, mask: nil, cache: nil)
           h = input_layernorm.call(x)
-          r = self_attn.call(h, mask: mask, cache: cache)
+          r = attention.call(h, mask: mask, cache: cache)
 
           if @use_parallel_residual
-            x + r + mlp.call(h)
+            r + mlp.call(post_attention_layernorm.call(x)) + x
           else
             h = x + r
             r = mlp.call(post_attention_layernorm.call(h))
@@ -119,6 +112,7 @@ module MlxLm
           super()
           @args = args
           self.embed_in = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
+          self.embed_out = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)
           self.h = Array.new(args.num_hidden_layers) { TransformerBlock.new(args) }
           self.final_layer_norm = MLX::NN::LayerNorm.new(args.hidden_size, eps: args.layer_norm_eps)
         end
@@ -127,14 +121,13 @@ module MlxLm
           hidden = embed_in.call(inputs)
           layer_cache = cache || [nil] * h.length
 
-          mask = nil
-          mask = "causal" if hidden.shape[1] > 1
+          mask = Models.create_attention_mask(hidden, layer_cache.first)
 
           h.each_with_index do |layer, i|
             hidden = layer.call(hidden, mask: mask, cache: layer_cache[i])
           end
 
-          final_layer_norm.call(hidden)
+          embed_out.call(final_layer_norm.call(hidden))
         end
       end
 
@@ -142,26 +135,22 @@ module MlxLm
         def initialize(args)
           super()
           @args = args
+          self.model_type = args.model_type
           self.model = GPTNeoXModel.new(args)
-          self.embed_out = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)
         end
 
         def call(inputs, cache: nil)
-          out = model.call(inputs, cache: cache)
-          embed_out.call(out)
+          model.call(inputs, cache: cache)
         end
 
         def sanitize(weights)
           result = {}
           weights.each do |k, v|
-            next if k.include?(".attention.bias") || k.include?(".attention.masked_bias")
-            next if k.include?(".attention.rotary_emb.inv_freq")
+            next if k.end_with?(".attention.bias", ".attention.masked_bias", ".attention.rotary_emb.inv_freq")
 
-            # Remap weight keys
-            key = k.dup
-            key.gsub!(".gpt_neox.layers.", ".h.")
-            key.gsub!(".gpt_neox.", ".")
-            key = "model.#{key}" unless key.start_with?("model.")
+            key = k.start_with?("model.") ? k : "model.#{k}"
+            key = key.sub(".gpt_neox.layers.", ".h.").sub(".gpt_neox.", ".")
+            key = key.sub(".self_attn.", ".attention.")
             result[key] = v
           end
           result

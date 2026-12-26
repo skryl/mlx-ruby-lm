@@ -1,7 +1,10 @@
+# frozen_string_literal: true
+
 require_relative "activations"
 require_relative "cache"
 require_relative "rope_utils"
-require_relative "switch_layers"
+require_relative "shared/experts"
+require_relative "shared/distributed"
 
 module MlxLm
   module Models
@@ -11,6 +14,24 @@ module MlxLm
         clipped_gate = mx.minimum(MLX::NN.silu(gate), limit)
         clipped_x = mx.clip(x, -limit, limit)
         clipped_gate * clipped_x
+      end
+
+      class ClampedSwiGLU < MLX::NN::Module
+        def initialize(limit)
+          super()
+          @limit = limit
+        end
+
+        def call(x, gate)
+          Step3p5.clamped_swiglu(x, gate, @limit)
+        end
+      end
+
+      def self.moe_gate_select(gates, router_bias, top_k, routed_scaling_factor, norm_topk_prob)
+        mx = MLX::Core
+        scores = mx.sigmoid(gates.astype(mx.float32))
+        indices, weights = Shared::Experts.select(scores, top_k, bias: router_bias, normalize: norm_topk_prob)
+        [indices, weights * routed_scaling_factor]
       end
 
       class ModelArgs < BaseModelArgs
@@ -52,9 +73,7 @@ module MlxLm
         end
 
         def call(x)
-          mx = MLX::Core
-          mean_sq = mx.mean(x * x, -1, keepdims: true)
-          (x * mx.rsqrt(mean_sq + @eps)) * weight
+          MLX::Core.rms_norm(x, weight, @eps)
         end
       end
 
@@ -95,58 +114,42 @@ module MlxLm
         end
 
         def call(x)
-          _moe_gate_select(gate.call(x))
-        end
-
-        private
-
-        def _moe_gate_select(gates)
-          mx = MLX::Core
-          scores = mx.sigmoid(gates.astype(mx.float32))
-          corrected_scores = scores + router_bias
-
-          k = [[@top_k.to_i, 1].max, @n_routed_experts].min
-          topk_indices = mx.argpartition(corrected_scores * -1.0, k - 1, -1)
-          take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          topk_indices = mx.take(topk_indices, take_ids, -1)
-          topk_weights = mx.take_along_axis(scores, topk_indices, -1)
-
-          if @norm_topk_prob
-            topk_weights = topk_weights / (mx.expand_dims(mx.sum(topk_weights, -1), -1) + 1e-20)
-          end
-
-          [topk_indices, topk_weights * @routed_scaling_factor]
+          Step3p5.moe_gate_select(gate.call(x), router_bias, @top_k, @routed_scaling_factor, @norm_topk_prob)
         end
       end
 
       class Step3p5MoE < MLX::NN::Module
+        attr_accessor :sharding_group
+
         def initialize(args, layer_idx)
           super()
           swiglu_limit = _limit_at(args.swiglu_limits, layer_idx)
           swiglu_limit_shared = _limit_at(args.swiglu_limits_shared, layer_idx)
 
           self.gate = Step3p5MoEGate.new(args)
+          activation = ClampedSwiGLU.new(swiglu_limit) if swiglu_limit.positive?
           self.switch_mlp = SwitchLayers::SwitchGLU.new(
             args.hidden_size,
             args.moe_intermediate_size,
-            args.moe_num_experts
+            args.moe_num_experts,
+            activation: activation
           )
           self.share_expert = Step3p5MLP.new(
             args,
             intermediate_size: args.share_expert_dim,
             swiglu_limit: swiglu_limit_shared
           )
-
-          @swiglu_limit = swiglu_limit
         end
 
         def call(x)
           mx = MLX::Core
+          x = MLX::NN.sum_gradients(@sharding_group).call(x) if @sharding_group
           topk_indices, topk_weights = gate.call(x)
 
           routed_output = switch_mlp.call(x, topk_indices)
           routed_output = mx.sum(routed_output * mx.expand_dims(topk_weights, -1), -2).astype(routed_output.dtype)
-          routed_output + share_expert.call(x)
+          y = routed_output + share_expert.call(x)
+          @sharding_group ? mx.all_sum(y, group: @sharding_group) : y
         end
 
         private
@@ -222,6 +225,16 @@ module MlxLm
           )
         end
 
+        def shard(group)
+          self.q_proj = MLX::NN.shard_linear(q_proj, "all-to-sharded", group: group)
+          self.k_proj = MLX::NN.shard_linear(k_proj, "all-to-sharded", group: group)
+          self.v_proj = MLX::NN.shard_linear(v_proj, "all-to-sharded", group: group)
+          self.o_proj = MLX::NN.shard_linear(o_proj, "sharded-to-all", group: group)
+          self.g_proj = MLX::NN.shard_linear(g_proj, "all-to-sharded", group: group) if @use_head_wise_attn_gate
+          @num_heads /= group.size
+          @num_kv_heads /= group.size
+        end
+
         def call(x, mask: nil, cache: nil)
           mx = MLX::Core
           b, l, _ = x.shape
@@ -243,7 +256,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3])
 
           if @use_head_wise_attn_gate
@@ -344,11 +357,11 @@ module MlxLm
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * @num_layers
 
-          full_mask = @full_idx.nil? ? nil : _create_attention_mask(h, layer_cache[@full_idx])
+          full_mask = @full_idx.nil? ? nil : Models.create_attention_mask(h, layer_cache[@full_idx])
           swa_mask = if @swa_idx.nil?
             nil
           else
-            _create_attention_mask(h, layer_cache[@swa_idx], window_size: @args.sliding_window)
+            Models.create_attention_mask(h, layer_cache[@swa_idx], window_size: @args.sliding_window)
           end
 
           layers.each_with_index do |layer, i|
@@ -357,42 +370,6 @@ module MlxLm
           end
 
           norm.call(h)
-        end
-
-        private
-
-        def _create_attention_mask(h, cache = nil, window_size: nil)
-          n = h.shape[1]
-          if cache && cache.respond_to?(:make_mask)
-            return cache.make_mask(n, window_size: window_size)
-          end
-
-          if window_size
-            offset = 0
-            if cache
-              offset = cache.offset
-              if cache.instance_variable_defined?(:@max_size)
-                max_size = cache.instance_variable_get(:@max_size)
-                offset = [max_size - 1, offset].min if max_size && max_size > 0
-              end
-            end
-            return _create_causal_mask(n, offset: offset, window_size: window_size) if offset + n > window_size
-          end
-          return nil if n == 1
-
-          "causal"
-        end
-
-        def _create_causal_mask(n, offset: 0, window_size: nil)
-          mx = MLX::Core
-          rinds = mx.arange(0, offset + n, 1, mx.int32).reshape([1, offset + n])
-          linds = mx.arange(offset, offset + n, 1, mx.int32).reshape([n, 1])
-
-          mask = mx.greater_equal(linds, rinds)
-          if window_size
-            mask = mx.logical_and(mask, mx.less(linds, mx.add(rinds, window_size)))
-          end
-          mask
         end
       end
 
@@ -416,7 +393,25 @@ module MlxLm
         end
 
         def make_cache
-          Array.new(layers.length) { MlxLm::KVCache.new }
+          layers.map do |layer|
+            layer.is_sliding ? RotatingKVCache.new(max_size: args.sliding_window) : KVCache.new
+          end
+        end
+
+        def shard(group = nil)
+          group ||= MLX::Core.init
+          layers.each do |layer|
+            layer.self_attn.shard(group)
+            mlp = layer.mlp
+            if mlp.is_a?(Step3p5MoE)
+              mlp.sharding_group = group
+              Shared.shard_mlp(mlp.share_expert, group, in_place: true)
+              Shared.shard_mlp(mlp.switch_mlp, group, in_place: true)
+            else
+              Shared.shard_mlp(mlp, group)
+            end
+          end
+          self
         end
 
         def sanitize(weights)

@@ -4,6 +4,10 @@ module MlxLm
 
     # Measure generation performance (tokens/sec).
     def measure_generation(model, prompt_tokens: 32, gen_tokens: 64, vocab_size: 32000)
+      unless prompt_tokens.positive? && gen_tokens.positive? && vocab_size.positive?
+        raise ArgumentError, "Benchmark token counts and vocabulary size must be positive"
+      end
+
       mx = MLX::Core
 
       # Create random prompt tokens
@@ -18,7 +22,7 @@ module MlxLm
       prompt_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       logits = model.call(prompt_input, cache: cache)
       mx.eval(logits)
-      mx.eval(*cache.map(&:state).flatten.compact)
+      Generate.evaluate_cache(cache)
       prompt_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - prompt_start
       prompt_tps = prompt_tokens.to_f / [prompt_elapsed, 1e-9].max
 
@@ -35,7 +39,7 @@ module MlxLm
         y_input = y.reshape([1, 1])
         logits = model.call(y_input, cache: cache)
         mx.eval(logits)
-        mx.eval(*cache.map(&:state).flatten.compact)
+        Generate.evaluate_cache(cache)
         y = mx.argmax(logits.reshape([1, logits.shape[-1]]), -1)
         mx.eval(y)
       end
@@ -54,13 +58,11 @@ module MlxLm
 
     # Get model statistics (parameter count, etc.)
     def model_stats(model)
-      params = MLX::Utils.tree_flatten(model.parameters)
-      total = 0
-      params.each { |_, v| total += v.size }
-
       {
-        total_params: total,
-        num_layers: model.respond_to?(:layers) ? model.layers.length : 0,
+        total_params: Quantize.total_parameters(model),
+        model_bytes: ConvertUtils.model_size_bytes(model),
+        bits_per_weight: Quantize.bits_per_weight(model),
+        num_layers: model.respond_to?(:layers) ? model.layers.length : 0
       }
     end
   end

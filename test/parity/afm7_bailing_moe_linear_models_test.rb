@@ -9,7 +9,7 @@ class Afm7BailingMoeLinearModelsAfm7Test < Minitest::Test
     @mx = MLX::Core
   end
 
-  def test_afm7_construct_forward_shape_sanitize_passthrough_and_predicates
+  def test_afm7_construct_forward_shape_sanitize_and_shared_cache
     args = MlxLm::Models::Afm7::ModelArgs.from_dict({
       "model_type" => "afm7",
       "vocab_size" => 67,
@@ -45,12 +45,13 @@ class Afm7BailingMoeLinearModelsAfm7Test < Minitest::Test
     assert sanitized.key?("model.layers.0.self_attn.q_proj.weight")
     assert sanitized.key?("model.embed_tokens.weight")
 
-    cast_predicate = model.cast_predicate
-    quant_predicate = model.quant_predicate
-    assert_equal false, cast_predicate.call("model.layers.0.mlp.expert_bias")
-    assert_equal true, cast_predicate.call("model.layers.0.self_attn.q_proj.weight")
-    assert_equal({group_size: 64, bits: 8}, quant_predicate.call("model.layers.2.mlp.router.gate", nil))
-    assert_equal true, quant_predicate.call("model.layers.2.mlp.experts.gate_proj", nil)
+    cache = model.make_cache
+    assert_equal 2, cache.length
+    cached = model.call(tokens, cache: cache)
+    assert_operator (cached - output).abs.max.item, :<, 1e-5
+    assert_equal [3, 3], cache.map(&:offset)
+    assert_instance_of MlxLm::Models::Afm7::KVReuseTransformerBlock, model.layers.last
+    assert_equal [32, 16, 16], model.layers.first.self_attn.qkv_proj.output_dims
   end
 end
 
