@@ -90,7 +90,7 @@ namespace :test do
   end
 
   desc "Run full test suite including ONNX full export tests"
-  task :all, [:devices] do |_task, args
+  task :all, [:devices] do |_task, args|
     previous_full_export = ENV["ONNX_FULL_EXPORT"]
     ENV["ONNX_FULL_EXPORT"] = "1"
 
