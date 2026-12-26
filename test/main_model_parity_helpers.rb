@@ -1,7 +1,7 @@
-
 # frozen_string_literal: true
 
 require_relative "test_helper"
+require_relative "model_coverage"
 require "tmpdir"
 
 module MainModelParityHelpers
@@ -9,7 +9,6 @@ module MainModelParityHelpers
 
   # New architectures on Python main, captured separately from the 0.32.2
   # reference used by the rest of the suite. See fixtures/main_models/generate.py.
-  MAIN_SHA = "bd0c171d51c5791b9640688ae23b915cf3fdf4b5"
   MAIN_FIXTURES = File.expand_path("fixtures/main_models", __dir__)
 
   private
@@ -20,7 +19,7 @@ module MainModelParityHelpers
 
   def assert_main_reference(name)
     reference = JSON.parse(File.read(File.join(MAIN_FIXTURES, "#{name}.reference.json")))
-    assert_equal MAIN_SHA, reference.fetch("upstream")
+    assert_equal ModelCoverage::MAIN_SHA, reference.fetch("upstream")
     config = main_model_config(name)
     model_class, args_class = MlxLm::Models.get_classes(config)
     model = model_class.new(args_class.from_dict(config))

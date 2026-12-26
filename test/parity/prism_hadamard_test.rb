@@ -52,7 +52,10 @@ class PrismHadamardTest < Minitest::Test
         model.load_weights(list(weights.items()))
         model.eval()
         model.save_weights(os.path.join(#{dir.to_json}, "model.safetensors"))
-        print(json.dumps(model(mx.array([[1, 2, 3]])).tolist()))
+        tokens = mx.array([[1, 2, 3]])
+        cache = model.make_cache()
+        print(json.dumps([model(tokens).tolist(), model(tokens[:, :-1], cache=cache).tolist(),
+                          model(tokens[:, -1:], cache=cache).tolist()]))
       PY
 
       weights = MX.load(File.join(dir, "model.safetensors"))
@@ -64,10 +67,18 @@ class PrismHadamardTest < Minitest::Test
         else
           weights.merge("vision_tower.proj.weight" => MX.ones([1]))
         end
-        model.load_weights(model.sanitize(packed).to_a)
+        model.load_weights(model.sanitize(packed).to_a, strict: true)
         model.eval
-        out = model.call(MX.array([[1, 2, 3]]))
-        assert_arrays_close(logits, out.to_a, atol: 1e-3)
+        tokens = MX.array([[1, 2, 3]])
+        cache = model.make_cache
+        full = model.call(tokens)
+        prefix = model.call(tokens[:all, 0...-1], cache: cache)
+        path = File.join(dir, "prompt.safetensors")
+        MlxLm::Cache.save_prompt_cache(path, cache)
+        decode = model.call(tokens[:all, -1..], cache: MlxLm::Cache.load_prompt_cache(path))
+        [full, prefix, decode].zip(logits).each do |out, expected|
+          assert_arrays_close(expected, out.to_a, atol: 1e-3)
+        end
       end
     end
   end

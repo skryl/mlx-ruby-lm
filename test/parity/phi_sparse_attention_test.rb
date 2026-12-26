@@ -6,19 +6,15 @@ class PhiSparseAttentionTest < Minitest::Test
   include ModelParityHelpers
 
   PHI = MlxLm::Models::Phi3small
-  PHI_CONFIG = {
-    "model_type" => "phi3small", "hidden_size" => 16, "vocab_size" => 100_352,
-    "dense_attention_every_n_layers" => 2, "ff_intermediate_size" => 24,
-    "gegelu_limit" => 1.25, "num_hidden_layers" => 2, "layer_norm_epsilon" => 1e-5,
-    "num_attention_heads" => 4, "num_key_value_heads" => 2, "blocksparse_block_size" => 32,
-    "blocksparse_num_local_blocks" => 1, "blocksparse_vert_stride" => 2,
-  }.freeze
+  CONFIGS = JSON.parse(File.read(File.expand_path("../fixtures/sparse_transformers.json", __dir__))).freeze
+  PHI_CONFIG = CONFIGS.fetch("phi3small")
   TOKENS = [[1, 4, 3, 2], [2, 3, 9, 4]].freeze
 
   def test_sparse_and_dense_phi_with_dummy_vocabulary_and_cache
     mx = MLX::Core
     Dir.mktmpdir do |dir|
       file = File.join(dir, "phi.safetensors")
+      logits_file = File.join(dir, "logits.safetensors")
       reference = python_eval(<<~PYTHON)
         import json, mlx.core as mx
         from mlx_lm.models.phi3small import Model, ModelArgs
@@ -30,19 +26,26 @@ class PhiSparseAttentionTest < Minitest::Test
         tokens = mx.array(#{TOKENS.to_json})
         cache = make_prompt_cache(model)
         logits = [model(tokens), model(tokens[:, :-1], cache=cache), model(tokens[:, -1:], cache=cache)]
-        print(json.dumps([x[..., :12].tolist() for x in logits]))
+        mx.save_safetensors(#{logits_file.to_json}, {str(i): x for i, x in enumerate(logits)})
+        print(json.dumps([x.shape for x in logits]))
       PYTHON
 
       model = PHI::Model.new(PHI::ModelArgs.from_dict(PHI_CONFIG))
-      model.load_weights(file)
+      model.load_weights(file, strict: true)
       model.eval
       cache = MlxLm::Cache.make_prompt_cache(model)
       tokens = mx.array(TOKENS)
-      outputs = [
-        model.call(tokens), model.call(tokens[:all, 0...-1], cache: cache), model.call(tokens[:all, -1..], cache: cache),
-      ]
-      outputs.zip(reference).each do |logits, expected|
-        assert_arrays_close expected, logits[:ellipsis, 0...12].to_a, atol: 1e-4
+      outputs = [model.call(tokens), model.call(tokens[:all, 0...-1], cache: cache)]
+      path = File.join(dir, "prompt.safetensors")
+      MlxLm::Cache.save_prompt_cache(path, cache)
+      outputs << model.call(tokens[:all, -1..], cache: MlxLm::Cache.load_prompt_cache(path))
+      expected = mx.load(logits_file)
+      outputs.each_with_index do |logits, i|
+        assert_equal reference.fetch(i), logits.shape
+        target = expected.fetch(i.to_s)
+        # Compare the entire vocabulary, including matching -Inf dummy tokens.
+        error = mx.where(mx.equal(logits, target), 0, logits - target)
+        assert_operator error.abs.max.item, :<, 1e-4
         assert mx.all(mx.equal(mx.take(logits, mx.array(PHI::Model::DUMMY_TOKEN_IDS), -1), -Float::INFINITY)).item
         assert mx.all(mx.isfinite(logits[:ellipsis, 100_266])).item
       end
@@ -77,22 +80,7 @@ class PhiSparseAttentionTest < Minitest::Test
   end
 
   def test_low_rank_attention_and_parallel_expert_decoder
-    configs = {
-      "minicpm3" => {
-        "model_type" => "minicpm3", "hidden_size" => 32, "dim_model_base" => 16,
-        "num_hidden_layers" => 2, "intermediate_size" => 64, "num_attention_heads" => 4,
-        "num_key_value_heads" => 4, "rms_norm_eps" => 1e-5, "vocab_size" => 48,
-        "q_lora_rank" => 8, "qk_nope_head_dim" => 4, "qk_rope_head_dim" => 4, "kv_lora_rank" => 8,
-        "scale_depth" => 1.0, "scale_emb" => 1.25, "max_position_embeddings" => 256,
-        "rope_theta" => 10_000.0, "rope_scaling" => {
-          "original_max_position_embeddings" => 128, "short_factor" => 1.0, "long_factor" => 1.0,
-        },
-      },
-      "phixtral" => {
-        "model_type" => "phixtral", "num_vocab" => 48, "model_dim" => 32,
-        "num_layers" => 2, "num_heads" => 4, "rotary_dim" => 4,
-      },
-    }
+    configs = CONFIGS.slice("minicpm3", "phixtral")
     assert_reference_models(configs.keys, configs: configs)
   end
 end

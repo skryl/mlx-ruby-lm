@@ -1,11 +1,34 @@
 {
-  "inventory_version": 1,
+  "inventory_version": 2,
   "source_paths": {
     "python_models_dir": "mlx-lm/mlx_lm/models",
     "ruby_models_dir": "lib/mlx_lm/models",
     "ruby_registry_file": "lib/mlx_lm/models.rb"
   },
   "python": {
+    "aliases": {
+      "mistral": "llama",
+      "llava": "mistral3",
+      "phi-msft": "phixtral",
+      "falcon_mamba": "mamba",
+      "joyai_llm_flash": "deepseek_v3",
+      "kimi_k2": "deepseek_v3",
+      "qwen2_5_vl": "qwen2_vl",
+      "minimax_m2": "minimax",
+      "iquestcoder": "llama",
+      "xverse": "llama",
+      "gemma4_unified": "gemma4",
+      "deepseek_v41_text": "deepseek_v41"
+    },
+    "overrides": [
+      [
+        "bailing_hybrid",
+        "BailingMoeV3ForCausalLM",
+        "bailing_moe_v3"
+      ]
+    ],
+    "release": "0.32.2",
+    "revision": "93e6d4a6447b3080861985947f0820e76fcb957d",
     "model_files_total": 136,
     "shared_infra_files": [
       "activations.py",
@@ -149,8 +172,26 @@
       "youtu_llm.py"
     ]
   },
+  "post_release": {
+    "revision": "bd0c171d51c5791b9640688ae23b915cf3fdf4b5",
+    "inventory": "test/fixtures/main_models/inventory.json",
+    "package_count": 126,
+    "alias_count": 17,
+    "additional_models": [
+      "apertus1p5",
+      "flint",
+      "lfm3",
+      "qwen4_exp"
+    ],
+    "preserved_release_classes": [
+      "pixtral",
+      "qwen3_5_moe",
+      "qwen3_vl_moe",
+      "solar_open"
+    ]
+  },
   "ruby": {
-    "model_files_total": 136,
+    "model_files_total": 140,
     "shared_infra_files": [
       "activations.rb",
       "base.rb",
@@ -163,11 +204,12 @@
       "ssm.rb",
       "switch_layers.rb"
     ],
-    "architecture_files_total": 126,
+    "architecture_files_total": 130,
     "architecture_files": [
       "afm7.rb",
       "afmoe.rb",
       "apertus.rb",
+      "apertus1p5.rb",
       "baichuan_m1.rb",
       "bailing_hybrid.rb",
       "bailing_moe.rb",
@@ -189,6 +231,7 @@
       "exaone4.rb",
       "exaone_moe.rb",
       "falcon_h1.rb",
+      "flint.rb",
       "gear.rb",
       "gemma.rb",
       "gemma2.rb",
@@ -226,6 +269,7 @@
       "lfm2.rb",
       "lfm2_moe.rb",
       "lfm2_vl.rb",
+      "lfm3.rb",
       "lille_130m.rb",
       "llama.rb",
       "llama4.rb",
@@ -279,6 +323,7 @@
       "qwen3_next.rb",
       "qwen3_vl.rb",
       "qwen3_vl_moe.rb",
+      "qwen4_exp.rb",
       "recurrent_gemma.rb",
       "rwkv7.rb",
       "seed_oss.rb",
@@ -292,11 +337,12 @@
       "telechat3.rb",
       "youtu_llm.rb"
     ],
-    "architecture_model_keys_total": 126,
+    "architecture_model_keys_total": 130,
     "architecture_model_keys": [
       "afm7",
       "afmoe",
       "apertus",
+      "apertus1p5",
       "baichuan_m1",
       "bailing_hybrid",
       "bailing_moe",
@@ -318,6 +364,7 @@
       "exaone4",
       "exaone_moe",
       "falcon_h1",
+      "flint",
       "gear",
       "gemma",
       "gemma2",
@@ -355,6 +402,7 @@
       "lfm2",
       "lfm2_moe",
       "lfm2_vl",
+      "lfm3",
       "lille_130m",
       "llama",
       "llama4",
@@ -408,6 +456,7 @@
       "qwen3_next",
       "qwen3_vl",
       "qwen3_vl_moe",
+      "qwen4_exp",
       "recurrent_gemma",
       "rwkv7",
       "seed_oss",
@@ -421,12 +470,13 @@
       "telechat3",
       "youtu_llm"
     ],
-    "registered_model_keys_total": 126,
+    "registered_model_keys_total": 130,
     "registered_model_keys": [
       "Klear",
       "afm7",
       "afmoe",
       "apertus",
+      "apertus1p5",
       "baichuan_m1",
       "bailing_hybrid",
       "bailing_moe",
@@ -448,6 +498,7 @@
       "exaone4",
       "exaone_moe",
       "falcon_h1",
+      "flint",
       "gear",
       "gemma",
       "gemma2",
@@ -484,6 +535,7 @@
       "lfm2",
       "lfm2-vl",
       "lfm2_moe",
+      "lfm3",
       "lille-130m",
       "llama",
       "llama4",
@@ -537,6 +589,7 @@
       "qwen3_next",
       "qwen3_vl",
       "qwen3_vl_moe",
+      "qwen4_exp",
       "recurrent_gemma",
       "rwkv7",
       "seed_oss",
@@ -550,7 +603,7 @@
       "telechat3",
       "youtu_llm"
     ],
-    "remappings_total": 12,
+    "remappings_total": 13,
     "remappings": {
       "mistral": "llama",
       "llava": "mistral3",
@@ -563,13 +616,677 @@
       "iquestcoder": "llama",
       "xverse": "llama",
       "gemma4_unified": "gemma4",
-      "deepseek_v41_text": "deepseek_v41"
+      "deepseek_v41_text": "deepseek_v41",
+      "apertus1p5_text": "apertus"
     }
   },
   "parity": {
     "missing_architecture_file_count": 0,
     "missing_architecture_files": [],
-    "extra_registered_model_keys_count": 0,
-    "extra_registered_model_keys": []
+    "extra_registered_model_keys_count": 4,
+    "extra_registered_model_keys": [
+      "apertus1p5",
+      "flint",
+      "lfm3",
+      "qwen4_exp"
+    ],
+    "missing_release_aliases": {},
+    "missing_main_names": [],
+    "missing_numerical_tests": [],
+    "numerical_model_count": 130,
+    "registry_test": "test/parity/model_registry_test.rb",
+    "strict_reload_test": "test/parity/model_checkpoint_round_trip_test.rb"
+  },
+  "numerical_coverage": {
+    "Klear": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/latent_updates.json",
+      "numerical_test": "test/parity/latent_updates_test.rb"
+    },
+    "afm7": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/hybrid_updates.json",
+      "numerical_test": "test/parity/hybrid_updates_test.rb"
+    },
+    "afmoe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/routing_updates.json",
+      "numerical_test": "test/parity/routing_updates_test.rb"
+    },
+    "apertus": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/attention_updates.json",
+      "numerical_test": "test/parity/attention_updates_test.rb"
+    },
+    "apertus1p5": {
+      "reference": "bd0c171d51c5791b9640688ae23b915cf3fdf4b5",
+      "fixture": "test/fixtures/main_models/apertus1p5.json",
+      "numerical_test": "test/parity/apertus1p5_test.rb"
+    },
+    "baichuan_m1": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_updates.json",
+      "numerical_test": "test/parity/legacy_updates_test.rb"
+    },
+    "bailing_hybrid": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "bailing_moe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/routing_updates.json",
+      "numerical_test": "test/parity/routing_updates_test.rb"
+    },
+    "bailing_moe_linear": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/hybrid_updates.json",
+      "numerical_test": "test/parity/hybrid_updates_test.rb"
+    },
+    "bailing_moe_v3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "bitnet": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/olmo_bitnet.json",
+      "numerical_test": "test/parity/olmo_bitnet_test.rb"
+    },
+    "cohere": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_updates.json",
+      "numerical_test": "test/parity/legacy_updates_test.rb"
+    },
+    "cohere2": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "dbrx": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/projection_updates.json",
+      "numerical_test": "test/parity/projection_updates_test.rb"
+    },
+    "deepseek": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "deepseek_v2": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/latent_updates.json",
+      "numerical_test": "test/parity/latent_updates_test.rb"
+    },
+    "deepseek_v3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/latent_updates.json",
+      "numerical_test": "test/parity/latent_updates_test.rb"
+    },
+    "deepseek_v32": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/mixture_updates.json",
+      "numerical_test": "test/parity/mixture_updates_test.rb"
+    },
+    "deepseek_v41": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "dots1": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/latent_updates.json",
+      "numerical_test": "test/parity/latent_updates_test.rb"
+    },
+    "ernie4_5": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "ernie4_5_moe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_updates.json",
+      "numerical_test": "test/parity/legacy_updates_test.rb"
+    },
+    "exaone": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "exaone4": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "exaone_moe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/routing_updates.json",
+      "numerical_test": "test/parity/routing_updates_test.rb"
+    },
+    "falcon_h1": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/hybrid_updates.json",
+      "numerical_test": "test/parity/hybrid_updates_test.rb"
+    },
+    "flint": {
+      "reference": "bd0c171d51c5791b9640688ae23b915cf3fdf4b5",
+      "fixture": "test/fixtures/main_models/flint.json",
+      "numerical_test": "test/parity/flint_test.rb"
+    },
+    "gear": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "gemma": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_updates.json",
+      "numerical_test": "test/parity/legacy_updates_test.rb"
+    },
+    "gemma2": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "gemma3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "gemma3_text": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "gemma3n": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/latent_updates.json",
+      "numerical_test": "test/parity/latent_updates_test.rb"
+    },
+    "gemma4": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/transformers_032.json",
+      "numerical_test": "test/parity/native_transformers_test.rb"
+    },
+    "gemma4_text": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/transformers_032.json",
+      "numerical_test": "test/parity/native_transformers_test.rb"
+    },
+    "glm": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "glm4": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "glm4_moe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/latent_updates.json",
+      "numerical_test": "test/parity/latent_updates_test.rb"
+    },
+    "glm4_moe_lite": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/latent_updates.json",
+      "numerical_test": "test/parity/latent_updates_test.rb"
+    },
+    "glm_moe_dsa": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/mixture_updates.json",
+      "numerical_test": "test/parity/mixture_updates_test.rb"
+    },
+    "gpt2": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "gpt_bigcode": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "gpt_neox": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_updates.json",
+      "numerical_test": "test/parity/legacy_updates_test.rb"
+    },
+    "gpt_oss": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/decoder_updates.json",
+      "numerical_test": "test/parity/decoder_updates_test.rb"
+    },
+    "gptj": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/transformers_032.json",
+      "numerical_test": "test/parity/native_transformers_test.rb"
+    },
+    "granite": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/mixture_updates.json",
+      "numerical_test": "test/parity/mixture_updates_test.rb"
+    },
+    "granitemoe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/mixture_updates.json",
+      "numerical_test": "test/parity/mixture_updates_test.rb"
+    },
+    "granitemoehybrid": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/decoder_updates.json",
+      "numerical_test": "test/parity/decoder_updates_test.rb"
+    },
+    "helium": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "hunyuan": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "hunyuan_v1_dense": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "internlm2": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/decoder_updates.json",
+      "numerical_test": "test/parity/decoder_updates_test.rb"
+    },
+    "internlm3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/attention_updates.json",
+      "numerical_test": "test/parity/attention_updates_test.rb"
+    },
+    "iquestloopcoder": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "jamba": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/hybrid_updates.json",
+      "numerical_test": "test/parity/hybrid_updates_test.rb"
+    },
+    "kimi_k25": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_updates.json",
+      "numerical_test": "test/parity/legacy_updates_test.rb"
+    },
+    "kimi_k3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "kimi_linear": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/latent_updates.json",
+      "numerical_test": "test/parity/latent_updates_test.rb"
+    },
+    "kimi_vl": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_updates.json",
+      "numerical_test": "test/parity/legacy_updates_test.rb"
+    },
+    "laguna": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "lfm2": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/mixture_updates.json",
+      "numerical_test": "test/parity/mixture_updates_test.rb"
+    },
+    "lfm2-vl": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/mixture_updates.json",
+      "numerical_test": "test/parity/mixture_updates_test.rb"
+    },
+    "lfm2_moe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/mixture_updates.json",
+      "numerical_test": "test/parity/mixture_updates_test.rb"
+    },
+    "lfm3": {
+      "reference": "bd0c171d51c5791b9640688ae23b915cf3fdf4b5",
+      "fixture": "test/fixtures/main_models/lfm3.json",
+      "numerical_test": "test/parity/lfm3_test.rb"
+    },
+    "lille-130m": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "llama": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/transformers_032.json",
+      "numerical_test": "test/parity/native_transformers_test.rb"
+    },
+    "llama4": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/routing_updates.json",
+      "numerical_test": "test/parity/routing_updates_test.rb"
+    },
+    "llama4_text": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/routing_updates.json",
+      "numerical_test": "test/parity/routing_updates_test.rb"
+    },
+    "longcat_flash": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/latent_updates.json",
+      "numerical_test": "test/parity/latent_updates_test.rb"
+    },
+    "longcat_flash_ngram": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/latent_updates.json",
+      "numerical_test": "test/parity/latent_updates_test.rb"
+    },
+    "mamba": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/attention_updates.json",
+      "numerical_test": "test/parity/attention_updates_test.rb"
+    },
+    "mamba2": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_updates.json",
+      "numerical_test": "test/parity/legacy_updates_test.rb"
+    },
+    "mellum": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "mimo": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "mimo_v2_flash": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/attention_updates.json",
+      "numerical_test": "test/parity/attention_updates_test.rb"
+    },
+    "minicpm": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "minicpm3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/sparse_transformers.json",
+      "numerical_test": "test/parity/phi_sparse_attention_test.rb"
+    },
+    "minimax": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/mixture_updates.json",
+      "numerical_test": "test/parity/mixture_updates_test.rb"
+    },
+    "minimax_m3_vl": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "ministral3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/attention_updates.json",
+      "numerical_test": "test/parity/attention_updates_test.rb"
+    },
+    "mistral3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/attention_updates.json",
+      "numerical_test": "test/parity/attention_updates_test.rb"
+    },
+    "mistral4": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "mixtral": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/mixture_updates.json",
+      "numerical_test": "test/parity/mixture_updates_test.rb"
+    },
+    "muse_glimmer": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "muse_spark": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "nanbeige": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/transformers_032.json",
+      "numerical_test": "test/parity/native_transformers_test.rb"
+    },
+    "nanochat": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "nemotron": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "nemotron-nas": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "nemotron_h": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/mixture_updates.json",
+      "numerical_test": "test/parity/mixture_updates_test.rb"
+    },
+    "olmo": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/olmo_bitnet.json",
+      "numerical_test": "test/parity/olmo_bitnet_test.rb"
+    },
+    "olmo2": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/projection_updates.json",
+      "numerical_test": "test/parity/projection_updates_test.rb"
+    },
+    "olmo3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "olmo_hybrid": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "olmoe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/projection_updates.json",
+      "numerical_test": "test/parity/projection_updates_test.rb"
+    },
+    "openelm": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "phi": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "phi3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "phi3small": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/sparse_transformers.json",
+      "numerical_test": "test/parity/phi_sparse_attention_test.rb"
+    },
+    "phimoe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/decoder_updates.json",
+      "numerical_test": "test/parity/decoder_updates_test.rb"
+    },
+    "phixtral": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/sparse_transformers.json",
+      "numerical_test": "test/parity/phi_sparse_attention_test.rb"
+    },
+    "pixtral": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "plamo": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/projection_updates.json",
+      "numerical_test": "test/parity/projection_updates_test.rb"
+    },
+    "plamo2": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/hybrid_updates.json",
+      "numerical_test": "test/parity/hybrid_updates_test.rb"
+    },
+    "plamo3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/transformers_032.json",
+      "numerical_test": "test/parity/native_transformers_test.rb"
+    },
+    "prism_hadamard_qwen35": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/transformers_032.json",
+      "numerical_test": "test/parity/prism_hadamard_test.rb"
+    },
+    "qwen": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "qwen2": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/transformers_032.json",
+      "numerical_test": "test/parity/native_transformers_test.rb"
+    },
+    "qwen2_moe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "qwen2_vl": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/attention_updates.json",
+      "numerical_test": "test/parity/attention_updates_test.rb"
+    },
+    "qwen3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/transformers_032.json",
+      "numerical_test": "test/parity/native_transformers_test.rb"
+    },
+    "qwen3_5": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/qwen_hybrid.json",
+      "numerical_test": "test/parity/qwen_hybrid_numerical_test.rb"
+    },
+    "qwen3_5_moe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/qwen_hybrid.json",
+      "numerical_test": "test/parity/qwen_hybrid_numerical_test.rb"
+    },
+    "qwen3_moe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/decoder_updates.json",
+      "numerical_test": "test/parity/decoder_updates_test.rb"
+    },
+    "qwen3_next": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/qwen_hybrid.json",
+      "numerical_test": "test/parity/qwen_hybrid_numerical_test.rb"
+    },
+    "qwen3_vl": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/decoder_updates.json",
+      "numerical_test": "test/parity/decoder_updates_test.rb"
+    },
+    "qwen3_vl_moe": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/decoder_updates.json",
+      "numerical_test": "test/parity/decoder_updates_test.rb"
+    },
+    "qwen4_exp": {
+      "reference": "bd0c171d51c5791b9640688ae23b915cf3fdf4b5",
+      "fixture": "test/fixtures/main_models/qwen4_exp.json",
+      "numerical_test": "test/parity/qwen4_exp_test.rb"
+    },
+    "recurrent_gemma": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_updates.json",
+      "numerical_test": "test/parity/legacy_updates_test.rb"
+    },
+    "rwkv7": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/attention_updates.json",
+      "numerical_test": "test/parity/attention_updates_test.rb"
+    },
+    "seed_oss": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "smollm3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "solar_open": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_updates.json",
+      "numerical_test": "test/parity/legacy_updates_test.rb"
+    },
+    "spark2_5": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/expanded_architectures.json",
+      "numerical_test": "test/parity/expanded_architectures_test.rb"
+    },
+    "stablelm": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "starcoder2": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "step3p5": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/attention_updates.json",
+      "numerical_test": "test/parity/attention_updates_test.rb"
+    },
+    "talkie": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/transformers_032.json",
+      "numerical_test": "test/parity/native_transformers_test.rb"
+    },
+    "telechat3": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    },
+    "youtu_llm": {
+      "reference": "0.32.2",
+      "fixture": "test/fixtures/legacy_architectures.json",
+      "numerical_test": "test/parity/legacy_architectures_test.rb"
+    }
   }
 }

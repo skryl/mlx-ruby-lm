@@ -1,4 +1,3 @@
-
 """Regenerate small CPU checkpoints from the pinned post-0.32.2 MLX-LM tree.
 
 With test requirements installed and the mlx-lm submodule fetched, run
@@ -23,6 +22,19 @@ SHA = "bd0c171d51c5791b9640688ae23b915cf3fdf4b5"
 ROOT = Path(__file__).resolve().parent
 MODELS = ("apertus1p5", "flint", "lfm3", "qwen4_exp")
 TOKENS = [[1, 3, 5, 7, 2, 11, 13, 15], [2, 4, 6, 8, 10, 12, 14, 16]]
+
+
+def inventory():
+    from mlx_lm import models
+
+    packages = Path(models.__file__).parent.glob("*/model.py")
+    snapshot = {
+        "source": SHA,
+        "packages": sorted(path.parent.name for path in packages),
+        "aliases": models.MODEL_REMAPPING,
+        "overrides": [[*key, target] for key, target in models.MODEL_ARCHITECTURE_REMAPPING.items()],
+    }
+    (ROOT / "inventory.json").write_text(json.dumps(snapshot, indent=2) + "\n")
 
 
 def capture(name):
@@ -70,5 +82,6 @@ if __name__ == "__main__":
         )
         subprocess.run(["tar", "-xf", "-", "-C", tmp], input=archive, check=True)
         sys.path.insert(0, tmp)
+        inventory()
         for name in names:
             capture(name)

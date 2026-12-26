@@ -1,13 +1,12 @@
-
 # frozen_string_literal: true
 
 require_relative "../test_helper"
+require_relative "../model_coverage"
 
 class ModelRegistryTest < Minitest::Test
   include ParityTestHelpers
 
   MODELS = MlxLm::Models
-  ADDITIONS = %w[apertus1p5 flint lfm3 qwen4_exp].freeze
 
   def test_upstream_architectures_and_loader_aliases
     reference = python_eval(<<~PY)
@@ -35,7 +34,7 @@ class ModelRegistryTest < Minitest::Test
       }))
     PY
 
-    assert_equal reference.fetch("models"), (MODELS::REGISTRY.keys - ADDITIONS).sort
+    assert_equal reference.fetch("models"), (MODELS::REGISTRY.keys - ModelCoverage::ADDITIONS).sort
     reference.fetch("aliases").each do |name, target|
       assert_equal MODELS::REGISTRY.fetch(target), MODELS.get_classes("model_type" => name), name
     end
@@ -44,6 +43,23 @@ class ModelRegistryTest < Minitest::Test
         assert_equal MODELS::REGISTRY.fetch(target),
                      MODELS.get_classes(model_type: name, architectures: architectures)
       end
+    end
+  end
+
+  def test_all_pinned_main_packages_and_aliases_resolve
+    snapshot = JSON.parse(File.read(File.join(fixtures_dir, "main_models", "inventory.json")))
+    assert_equal ModelCoverage::MAIN_SHA, snapshot.fetch("source")
+    snapshot.fetch("packages").each do |package|
+      assert_equal 2, MODELS.get_classes(model_type: package).size, package
+    end
+    snapshot.fetch("aliases").each do |name, target|
+      # Four packages became aliases on main. Keep the dedicated 0.32.2 classes.
+      expected = MODELS::REGISTRY.fetch(name) { MODELS.get_classes(model_type: target) }
+      assert_equal expected, MODELS.get_classes(model_type: name), name
+    end
+    snapshot.fetch("overrides").each do |name, architecture, target|
+      assert_equal MODELS::REGISTRY.fetch(target),
+                   MODELS.get_classes(model_type: name, architectures: architecture)
     end
   end
 
