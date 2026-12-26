@@ -1,18 +1,18 @@
 {
-  "generated_at": "2026-12-26T20:32:24Z",
+  "generated_at": "2026-12-26T22:21:29Z",
   "command": "'bundle' 'exec' 'rake' 'test:all[cpu]'",
   "exit_status": 0,
   "test_summary": {
-    "runs": 731,
-    "assertions": 246030,
+    "runs": 793,
+    "assertions": 294406,
     "failures": 0,
     "errors": 0,
     "skips": 0
   },
   "summary": {
-    "models_total": 126,
+    "models_total": 130,
     "models_with_missing_ops": 0,
-    "pass_count": 126,
+    "pass_count": 130,
     "fail_count": 0,
     "crash_count": 0,
     "unknown_count": 0,
@@ -88,6 +88,25 @@
       "compat_report": {
         "total_nodes": 340,
         "supported_nodes": 340,
+        "unsupported_nodes": 0,
+        "unsupported_ops": [],
+        "ready": true,
+        "unsupported_invocations": [],
+        "format": "webgpu_compat_report_v1",
+        "ir_version": 1
+      },
+      "unsupported_invocations": []
+    },
+    {
+      "model_type": "apertus1p5",
+      "status": "PASS",
+      "supported_nodes": 369,
+      "total_nodes": 369,
+      "coverage_percent": 100.0,
+      "missing_ops": [],
+      "compat_report": {
+        "total_nodes": 369,
+        "supported_nodes": 369,
         "unsupported_nodes": 0,
         "unsupported_ops": [],
         "ready": true,
@@ -487,6 +506,25 @@
       "compat_report": {
         "total_nodes": 705,
         "supported_nodes": 705,
+        "unsupported_nodes": 0,
+        "unsupported_ops": [],
+        "ready": true,
+        "unsupported_invocations": [],
+        "format": "webgpu_compat_report_v1",
+        "ir_version": 1
+      },
+      "unsupported_invocations": []
+    },
+    {
+      "model_type": "flint",
+      "status": "PASS",
+      "supported_nodes": 314,
+      "total_nodes": 314,
+      "coverage_percent": 100.0,
+      "missing_ops": [],
+      "compat_report": {
+        "total_nodes": 314,
+        "supported_nodes": 314,
         "unsupported_nodes": 0,
         "unsupported_ops": [],
         "ready": true,
@@ -1181,6 +1219,25 @@
       "unsupported_invocations": []
     },
     {
+      "model_type": "lfm3",
+      "status": "PASS",
+      "supported_nodes": 444,
+      "total_nodes": 444,
+      "coverage_percent": 100.0,
+      "missing_ops": [],
+      "compat_report": {
+        "total_nodes": 444,
+        "supported_nodes": 444,
+        "unsupported_nodes": 0,
+        "unsupported_ops": [],
+        "ready": true,
+        "unsupported_invocations": [],
+        "format": "webgpu_compat_report_v1",
+        "ir_version": 1
+      },
+      "unsupported_invocations": []
+    },
+    {
       "model_type": "lille-130m",
       "status": "PASS",
       "supported_nodes": 280,
@@ -1810,13 +1867,13 @@
     {
       "model_type": "phi3",
       "status": "PASS",
-      "supported_nodes": 254,
-      "total_nodes": 254,
+      "supported_nodes": 252,
+      "total_nodes": 252,
       "coverage_percent": 100.0,
       "missing_ops": [],
       "compat_report": {
-        "total_nodes": 254,
-        "supported_nodes": 254,
+        "total_nodes": 252,
+        "supported_nodes": 252,
         "unsupported_nodes": 0,
         "unsupported_ops": [],
         "ready": true,
@@ -2178,6 +2235,25 @@
       "compat_report": {
         "total_nodes": 339,
         "supported_nodes": 339,
+        "unsupported_nodes": 0,
+        "unsupported_ops": [],
+        "ready": true,
+        "unsupported_invocations": [],
+        "format": "webgpu_compat_report_v1",
+        "ir_version": 1
+      },
+      "unsupported_invocations": []
+    },
+    {
+      "model_type": "qwen4_exp",
+      "status": "PASS",
+      "supported_nodes": 718,
+      "total_nodes": 718,
+      "coverage_percent": 100.0,
+      "missing_ops": [],
+      "compat_report": {
+        "total_nodes": 718,
+        "supported_nodes": 718,
         "unsupported_nodes": 0,
         "unsupported_ops": [],
         "ready": true,

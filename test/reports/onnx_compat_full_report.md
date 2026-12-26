@@ -1,9 +1,9 @@
 # ONNX Compat Report
 
-- Generated at: `2026-12-26T20:32:24Z`
+- Generated at: `2026-12-26T22:21:29Z`
 - Command: `'bundle' 'exec' 'rake' 'test:all[cpu]'`
 - Exit status: `0`
-- Models: `126`
+- Models: `130`
 - Models with missing ops: `0`
 - Unsupported op union size: `0`
 
@@ -11,7 +11,7 @@
 
 | Runs | Assertions | Failures | Errors | Skips |
 | --- | --- | --- | --- | --- |
-| 731 | 246030 | 0 | 0 | 0 |
+| 793 | 294406 | 0 | 0 | 0 |
 
 ## Per-Model Coverage
 
@@ -21,6 +21,7 @@
 | afm7 | PASS | 545/545 | 100.0 |  |
 | afmoe | PASS | 365/365 | 100.0 |  |
 | apertus | PASS | 340/340 | 100.0 |  |
+| apertus1p5 | PASS | 369/369 | 100.0 |  |
 | baichuan_m1 | PASS | 318/318 | 100.0 |  |
 | bailing_hybrid | PASS | 434/434 | 100.0 |  |
 | bailing_moe | PASS | 353/353 | 100.0 |  |
@@ -42,6 +43,7 @@
 | exaone4 | PASS | 304/304 | 100.0 |  |
 | exaone_moe | PASS | 319/319 | 100.0 |  |
 | falcon_h1 | PASS | 705/705 | 100.0 |  |
+| flint | PASS | 314/314 | 100.0 |  |
 | gear | PASS | 520/520 | 100.0 |  |
 | gemma | PASS | 283/283 | 100.0 |  |
 | gemma2 | PASS | 331/331 | 100.0 |  |
@@ -78,6 +80,7 @@
 | lfm2 | PASS | 226/226 | 100.0 |  |
 | lfm2-vl | PASS | 226/226 | 100.0 |  |
 | lfm2_moe | PASS | 253/253 | 100.0 |  |
+| lfm3 | PASS | 444/444 | 100.0 |  |
 | lille-130m | PASS | 280/280 | 100.0 |  |
 | llama | PASS | 266/266 | 100.0 |  |
 | llama4 | PASS | 620/620 | 100.0 |  |
@@ -111,7 +114,7 @@
 | olmoe | PASS | 362/362 | 100.0 |  |
 | openelm | PASS | 296/296 | 100.0 |  |
 | phi | PASS | 290/290 | 100.0 |  |
-| phi3 | PASS | 254/254 | 100.0 |  |
+| phi3 | PASS | 252/252 | 100.0 |  |
 | phi3small | PASS | 391/391 | 100.0 |  |
 | phimoe | PASS | 396/396 | 100.0 |  |
 | phixtral | PASS | 325/325 | 100.0 |  |
@@ -131,6 +134,7 @@
 | qwen3_next | PASS | 659/659 | 100.0 |  |
 | qwen3_vl | PASS | 318/318 | 100.0 |  |
 | qwen3_vl_moe | PASS | 339/339 | 100.0 |  |
+| qwen4_exp | PASS | 718/718 | 100.0 |  |
 | recurrent_gemma | PASS | 455/455 | 100.0 |  |
 | rwkv7 | PASS | 553/553 | 100.0 |  |
 | seed_oss | PASS | 266/266 | 100.0 |  |
