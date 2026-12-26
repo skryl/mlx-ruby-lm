@@ -1,48 +1,35 @@
+# frozen_string_literal: true
+
 module MlxLm
   module Perplexity
     module_function
 
-    # Compute perplexity of a model on a token sequence.
-    # Returns exp(average negative log-likelihood per token).
     def compute(model, tokens, batch_size: nil)
-      ll = log_likelihood(model, tokens, batch_size: batch_size)
-      num_tokens = tokens.size - 1
-      avg_nll = -ll / num_tokens.to_f
-      Math.exp(avg_nll)
+      score = log_likelihood(model, tokens, batch_size: batch_size)
+      Math.exp(-score / (tokens.size - 1).to_f)
     end
 
-    # Compute total log-likelihood of a token sequence.
-    # Sum of log P(token_i | token_0..token_{i-1}) for i in 1..n.
+    # Carry the model's causal cache across chunks. Index the next-token
+    # scores on the device instead of synchronizing for each token.
     def log_likelihood(model, tokens, batch_size: nil)
       mx = MLX::Core
+      ids = Generate.token_array(tokens)
+      raise ArgumentError, "Expected at least two tokens" unless ids.ndim == 1 && ids.size >= 2
 
-      token_arr = tokens.is_a?(MLX::Core::Array) ? tokens : mx.array(tokens, dtype: mx.int32)
-      total_tokens = token_arr.size
+      width = batch_size || ids.size - 1
+      raise ArgumentError, "batch_size must be a positive integer" unless width.is_a?(Integer) && width.positive?
 
-      # Process all at once for small sequences
-      input = token_arr.reshape([1, total_tokens])
-      logits = model.call(input)
-      mx.eval(logits)
-
-      # Compute log probabilities
-      # logits shape: [1, total_tokens, vocab_size]
-      # We want P(token[i+1] | token[0..i])
-      vocab_size = logits.shape[-1]
-      logits_2d = logits.reshape([total_tokens, vocab_size])
-
-      # Log softmax
-      log_probs = logits_2d - mx.logsumexp(logits_2d, -1, true)
-
-      # Gather log probs for actual next tokens
-      # For position i, the model predicts token i+1
-      total_ll = 0.0
-      (0...(total_tokens - 1)).each do |i|
-        target_token = token_arr[i + 1].item
-        lp = log_probs[i][target_token].item
-        total_ll += lp
+      cache = Cache.make_prompt_cache(model) if width < ids.size - 1
+      total = 0.0
+      (0...(ids.size - 1)).step(width) do |start|
+        stop = [start + width, ids.size - 1].min
+        inputs = ids[start...stop].reshape(1, -1)
+        targets = ids[(start + 1)..stop].reshape(1, -1, 1)
+        logits = (cache ? model.call(inputs, cache: cache) : model.call(inputs)).astype(mx.float32)
+        actual = mx.take_along_axis(logits, targets, -1)
+        total += mx.sum(actual - mx.logsumexp(logits, axis: -1, keepdims: true)).item
       end
-
-      total_ll
+      total
     end
   end
 end

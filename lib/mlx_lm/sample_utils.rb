@@ -4,10 +4,27 @@ module MlxLm
   module SampleUtils
     module_function
 
+    SAMPLER_KEYS = %i[temp top_p min_p min_tokens_to_keep top_k xtc_probability xtc_threshold].freeze
+    PROCESSOR_KEYS = %i[logit_bias repetition_penalty repetition_context_size presence_penalty presence_context_size
+                        frequency_penalty frequency_context_size].freeze
+
+    def generation_options(tokenizer, args)
+      MLX::Core::Random.seed(args[:seed]) if args[:seed]
+      options = args.slice(*SAMPLER_KEYS).compact
+      if options[:xtc_probability]&.positive?
+        options[:xtc_special_tokens] = tokenizer.eos_token_ids.to_a + tokenizer.encode("\\n", add_special_tokens: false)
+      end
+      {sampler: make_sampler(**options), logits_processors: make_logits_processors(**args.slice(*PROCESSOR_KEYS).compact)}
+    end
+
     def make_sampler(
       temp: 0.0, top_p: 0.0, min_p: 0.0, min_tokens_to_keep: 1, top_k: 0,
       xtc_probability: 0.0, xtc_threshold: 0.1, xtc_special_tokens: nil
     )
+      raise ArgumentError, "Temperature must be non-negative" if temp.negative?
+      raise ArgumentError, "top_p must be in [0, 1]" unless top_p.between?(0, 1)
+      raise ArgumentError, "min_p must be in [0, 1]" unless min_p.between?(0, 1)
+      raise ArgumentError, "top_k must be a non-negative integer" unless top_k.is_a?(Integer) && top_k >= 0
       return method(:greedy_sampler).to_proc if temp.zero?
 
       filters = []

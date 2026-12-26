@@ -213,7 +213,8 @@ module MlxLm
       end
     end
 
-    def stream_generate(model, tokenizer, prompt, max_tokens: 256, draft_model: nil, stream: nil, **kwargs)
+    def stream_generate(model, tokenizer, prompt, max_tokens: 256, draft_model: nil, stream: nil,
+                        stop_words: nil, **kwargs)
       raise ArgumentError, "Use -1 for unlimited generation" if max_tokens.zero?
 
       tokenizer = TokenizerWrapper.new(tokenizer) unless tokenizer.is_a?(TokenizerWrapper)
@@ -230,6 +231,8 @@ module MlxLm
       end
 
       Enumerator.new do |output|
+        stops = Array(stop_words).reject(&:empty?)
+        matcher = TextStateMachine.new("normal" => stops.map { |word| [word, nil] }).make_state unless stops.empty?
         detokenizer = tokenizer.detokenizer
         detokenizer.reset
         wired_limit(model, stream && [stream]) do
@@ -245,6 +248,11 @@ module MlxLm
             finish = stop ? "stop" : ("length" if index + 1 == max_tokens)
             segment = stop ? "" : detokenizer.add_token(token)
             segment += detokenizer.finalize if finish
+            if matcher
+              matcher, segment, state = TextStateMachine.step(matcher, segment)
+              finish = "stop" unless state
+              segment += TextStateMachine.flush(matcher)[1] if finish && state
+            end
             output << GenerationResponse.new(
               text: segment, token: token, logprobs: logprobs, from_draft: !!draft,
               prompt_tokens: prompt_size, prompt_tps: prompt_tps,

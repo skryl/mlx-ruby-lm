@@ -13,6 +13,7 @@ PATH
     mlx-ruby-lm (0.33.0)
       mlx (~> 0.33.0)
       tokenizers (~> 0.6)
+      webrick (~> 1.9)
 
 GEM
   remote: https://rubygems.org/
@@ -32,6 +33,7 @@ GEM
     tokenizers (0.6.3-x86_64-darwin)
     tokenizers (0.6.3-x86_64-linux)
     tokenizers (0.6.3-x86_64-linux-musl)
+    webrick (1.9.2)
 
 PLATFORMS
   aarch64-linux
@@ -67,6 +69,7 @@ CHECKSUMS
   tokenizers (0.6.3-x86_64-darwin) sha256=4b71386cc08ceff5f86b448c74b2b297c00a280a1d502399b6cda23ef94e01fd
   tokenizers (0.6.3-x86_64-linux) sha256=77a45cbde59daac33bdda1a74d45c18080478992a00ee7d898e7b8d15d0b3149
   tokenizers (0.6.3-x86_64-linux-musl) sha256=a4b08c53bf0c8f7674c3abd03e013f0bb7c0c2457174b116c2872a37c64f0297
+  webrick (1.9.2) sha256=beb4a15fc474defed24a3bda4ffd88a490d517c9e4e6118c3edce59e45864131
 
 BUNDLED WITH
   4.0.6

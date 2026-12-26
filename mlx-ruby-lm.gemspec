@@ -29,6 +29,7 @@ Gem::Specification.new do |s|
 
   s.add_dependency "mlx", "~> 0.33.0"
   s.add_dependency "tokenizers", "~> 0.6"
+  s.add_dependency "webrick", "~> 1.9"
 
   s.add_development_dependency "minitest", "~> 5.20"
   s.add_development_dependency "ostruct"
