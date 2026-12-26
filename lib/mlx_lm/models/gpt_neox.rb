@@ -70,7 +70,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           dense.call(output)
         end
@@ -127,8 +127,7 @@ module MlxLm
           hidden = embed_in.call(inputs)
           layer_cache = cache || [nil] * h.length
 
-          mask = nil
-          mask = "causal" if hidden.shape[1] > 1
+          mask = Models.create_attention_mask(hidden, layer_cache.first)
 
           h.each_with_index do |layer, i|
             hidden = layer.call(hidden, mask: mask, cache: layer_cache[i])

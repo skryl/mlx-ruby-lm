@@ -60,15 +60,10 @@ module MlxLm
             keys = rotary_emb.call(keys)
           end
 
-          keys = mx.tile(keys, [1, @config.n_shared_head, 1, 1])
-          values = mx.tile(values, [1, @config.n_shared_head, 1, 1])
-
-          output = mx.scaled_dot_product_attention(
-            queries,
-            keys,
-            values,
-            @scale,
-            attention_mask
+          tile = ->(x) { mx.tile(x, [1, @config.n_shared_head, 1, 1]) }
+          keys, values = [keys, values].map { |x| x.is_a?(Array) ? x.map(&tile) : tile.call(x) }
+          output = Models.scaled_dot_product_attention(
+            queries, keys, values, cache: cache, scale: @scale, mask: attention_mask
           )
           output = output.transpose([0, 2, 1, 3]).reshape([bsz, q_len, @q_num_heads * @v_dim])
           o_proj.call(output)

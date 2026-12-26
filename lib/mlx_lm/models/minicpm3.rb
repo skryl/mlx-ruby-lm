@@ -119,7 +119,7 @@ module MlxLm
             keys, values = cache.update_and_fetch(keys, values)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @softmax_scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @softmax_scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @num_heads * @v_head_dim])
           o_proj.call(output)
         end

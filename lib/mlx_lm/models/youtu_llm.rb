@@ -115,7 +115,7 @@ module MlxLm
           end
 
           queries = mx.concatenate([q_nope, q_pe], -1)
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @num_heads * @v_head_dim])
           o_proj.call(output)
         end

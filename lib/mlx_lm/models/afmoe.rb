@@ -116,7 +116,7 @@ module MlxLm
             keys, values = cache.update_and_fetch(keys, values)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @num_attention_heads * @head_dim])
 
           gate = mx.sigmoid(gate_proj.call(x))

@@ -88,7 +88,7 @@ module MlxLm
 
         def attention(queries, keys, values, mask: nil, cache: nil)
           _cache = cache
-          MLX::Core.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
         end
       end
 

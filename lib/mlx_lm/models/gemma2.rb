@@ -80,7 +80,15 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          # Custom attention with softcapping
+          # Softcapping precedes softmax, so this path cannot use fused SDPA.
+          if cache.respond_to?(:bits)
+            keys, values = [keys, values].map do |packed|
+              mx.dequantize(*packed, group_size: cache.group_size, bits: cache.bits)
+            end
+          end
+          if @n_kv_heads != @n_heads
+            keys, values = [keys, values].map { |x| mx.repeat(x, @n_heads / @n_kv_heads, axis: 1) }
+          end
           queries = queries * @scale
 
           # Manual attention computation for softcapping
@@ -89,11 +97,9 @@ module MlxLm
           # Apply attention logit softcapping
           scores = mx.tanh(scores / @attn_logit_softcapping) * @attn_logit_softcapping
 
-          # Apply causal mask
-          if mask == "causal"
-            n = scores.shape[-1]
-            causal_mask = mx.triu(mx.full([n, n], -Float::INFINITY), 1)
-            scores = scores + causal_mask
+          if mask
+            mask = Models.create_causal_mask(l, offset: scores.shape[-1] - l) if mask == "causal"
+            scores = mask.dtype == mx.bool_ ? mx.where(mask, scores, mx.finfo(scores.dtype).min) : scores + mask
           end
 
           scores = mx.softmax(scores, -1)
@@ -153,8 +159,7 @@ module MlxLm
           h = h * Math.sqrt(@args.hidden_size)
           layer_cache = cache || [nil] * layers.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])

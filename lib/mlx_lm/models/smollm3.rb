@@ -72,8 +72,7 @@ module MlxLm
           h = input_embeddings
           layer_cache = cache || [nil] * model.layers.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           model.layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])

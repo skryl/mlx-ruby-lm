@@ -82,7 +82,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, d])
           attn_out.call(output)
         end
@@ -114,8 +114,7 @@ module MlxLm
           h = wte.call(inputs)
           layer_cache = cache || [nil] * blocks.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           blocks.each_with_index do |block, i|
             h = block.call(h, mask: mask, cache: layer_cache[i])

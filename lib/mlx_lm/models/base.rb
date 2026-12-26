@@ -4,6 +4,11 @@ module MlxLm
   module Models
     module_function
 
+    def position_ids(length, offset)
+      offset = offset.reshape(-1, 1) if offset.is_a?(MLX::Core::Array) && offset.ndim.positive?
+      MLX::Core.arange(length) + offset
+    end
+
     def create_causal_mask(n, offset: 0, window_size: nil, right_padding: nil, left_padding: nil)
       mx = MLX::Core
       rows = mx.arange(offset, offset + n).reshape([n, 1])

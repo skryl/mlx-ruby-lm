@@ -111,7 +111,7 @@ module MlxLm
             end
           end
 
-          out = mx.scaled_dot_product_attention(q, k, v, @scale, mask)
+          out = Models.scaled_dot_product_attention(q, k, v, cache: cache, scale: @scale, mask: mask)
           out = out.transpose([0, 2, 1, 3]).reshape([b, l, @num_heads * @head_dim])
           o_proj.call(out)
         end
