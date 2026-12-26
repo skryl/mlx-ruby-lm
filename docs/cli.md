@@ -4,6 +4,8 @@
 
 Use `bundle exec mlx_lm --help` to list commands, or append `--help` to a command to see its options. Every command accepts `--model` or `--hf-path`. A local directory or previously cached Hugging Face ID works offline. Add `--download` and optionally `--revision REVISION` to fetch a checkpoint with the `hf` CLI.
 
+In a source checkout, replace `bundle exec mlx_lm` with `bundle exec ruby exe/mlx_lm`. Installing the Python reference also adds a command named `mlx_lm` to the active virtual environment.
+
 ## Generate and chat
 
 ```bash

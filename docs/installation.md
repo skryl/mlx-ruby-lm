@@ -4,18 +4,17 @@
 
 ## Requirements
 
-Use Ruby 3.4 or newer, Bundler, Git, CMake 3.25 or newer, a C++ compiler and the build dependencies of [MLX Ruby](https://github.com/skryl/mlx-ruby/tree/update/mlx-0.33.0). On Apple silicon, install Xcode with its Metal toolchain. For CPU builds on Ubuntu, install `build-essential`, `patch`, `libopenblas-dev` and `liblapacke-dev`.
+Use Ruby 3.4 or newer, Bundler, Git, CMake 3.25 or newer, a C++ compiler and the build dependencies of [MLX Ruby](https://github.com/skryl/mlx-ruby). On Apple silicon, install Xcode with its Metal toolchain. For CPU builds on Ubuntu, install `build-essential`, `patch`, `libopenblas-dev` and `liblapacke-dev`.
 
 The runtime gems are `mlx ~> 0.33.0`, `tokenizers ~> 0.6` and `webrick ~> 1.9`. MLX loads tensors directly. The separate `safetensors` gem is a development dependency for interoperability tests.
 
-## Add the update branch to a project
+## Install from RubyGems
+
+Once this version is published, add it to your project or install it with `gem install mlx-ruby-lm -v 0.33.0`. The gemspec resolves the compatible MLX runtime automatically.
 
 ```ruby
 source "https://rubygems.org"
-gem "mlx", git: "https://github.com/skryl/mlx-ruby.git",
-           branch: "update/mlx-0.33.0", submodules: true
-gem "mlx-ruby-lm", git: "https://github.com/skryl/mlx-ruby-lm.git",
-                   branch: "update/mlx-0.33.0"
+gem "mlx-ruby-lm", "~> 0.33.0"
 ```
 
 ```bash
@@ -40,13 +39,14 @@ MLX_DEFAULT_DEVICE=gpu bundle exec ruby -rmlx_lm -e '
 
 ## Develop and test
 
-Clone the two first-level submodules for the pinned Python model reference and Ruby binding source. Bundler builds the Git dependency with its own recursive native submodules.
+Check out the revision to test. Before the 0.33.0 merge, add `--branch update/mlx-0.33.0` to `git clone`. The two first-level submodules pin the Python model reference and Ruby binding source. Bundler builds the exact Git revision of the binding with its native submodules. This path works before RubyGems publication.
 
 ```bash
-git clone --branch update/mlx-0.33.0 https://github.com/skryl/mlx-ruby-lm.git
+git clone https://github.com/skryl/mlx-ruby-lm.git
 cd mlx-ruby-lm
 git submodule update --init
 bundle install
+bundle exec ruby exe/mlx_lm --version
 bundle exec rake test:deps
 export PATH="$PWD/.venv-test/bin:$PATH"
 bundle exec rake parity:inventory_check
@@ -62,4 +62,6 @@ On a machine with an active GPU, run the same parity tests with a strict device 
 MLX_DEFAULT_DEVICE=gpu DEVICE=gpu MLX_REQUIRE_GPU=1 bundle exec rake test:parity
 ```
 
-The [GPU workflow](../.github/workflows/gpu.yml) probes the hardware and verifies a device operation first. ONNX export probes use CPU subprocesses.
+The [GPU workflow](https://github.com/skryl/mlx-ruby-lm/actions/workflows/gpu.yml) probes the hardware and verifies a device operation first. ONNX export probes use CPU subprocesses.
+
+See [release checks](release.md) for package contents and publication order.

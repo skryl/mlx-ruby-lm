@@ -1,6 +1,8 @@
 require "fileutils"
 require "rbconfig"
 require "rake/testtask"
+require "rubygems/package"
+require "digest"
 require_relative "tasks/onnx_report_task"
 require_relative "tasks/parity_inventory_task"
 
@@ -116,6 +118,13 @@ namespace :test do
     gem_file = File.expand_path("#{spec.name}-#{spec.version}.gem", __dir__)
     raise "Built gem artifact not found: #{gem_file}" unless File.exist?(gem_file)
 
+    package = Gem::Package.new(gem_file)
+    package.verify
+    raise "Unexpected packaged name or version" unless package.spec.full_name == spec.full_name
+    missing = %w[lib/mlx_lm.rb lib/mlx_lm/version.rb exe/mlx_lm LICENSE.txt CHANGELOG.md README.md] - package.contents
+    raise "Missing package files: #{missing.join(', ')}" unless missing.empty?
+    puts "SHA256 #{Digest::SHA256.file(gem_file).hexdigest}  #{File.basename(gem_file)}"
+
     FileUtils.rm_rf(TEST_GEM_HOME)
     FileUtils.mkdir_p(TEST_GEM_HOME)
     FileUtils.mkdir_p(File.dirname(TEST_GEM_SCRIPT))
@@ -125,6 +134,8 @@ namespace :test do
       $LOAD_PATH.unshift(installed)
       require "mlx_lm"
       require "webrick"
+      require "tokenizers"
+      abort "Wrong installed version" unless MlxLm::VERSION == ARGV.fetch(1)
       abort "Loaded LM from the source checkout" unless $LOADED_FEATURES.include?(File.join(installed, "mlx_lm.rb"))
       abort "MLX extension missing" unless MLX.native_available?
       config = {
@@ -156,7 +167,10 @@ namespace :test do
     # Use the packaged LM code alongside its pinned runtime dependencies.
     # Loading the source gemspec here would predefine the source version.
     runtime_paths = spec.runtime_dependencies.flat_map do |dependency|
-      Gem.loaded_specs[dependency.name]&.full_require_paths || []
+      runtime = Gem.loaded_specs.fetch(dependency.name)
+      raise "Unsatisfied gem dependency: #{dependency}" unless dependency.match?(runtime)
+
+      runtime.full_require_paths
     end
     run_smoke_test = proc do
       sh(
@@ -169,7 +183,10 @@ namespace :test do
       )
       installed = File.join(TEST_GEM_HOME, "gems", "#{spec.name}-#{spec.version}", "lib")
       smoke_env = gem_env.merge("RUBYLIB" => runtime_paths.join(File::PATH_SEPARATOR))
-      sh(smoke_env, RbConfig.ruby, TEST_GEM_SCRIPT, installed)
+      sh(smoke_env, RbConfig.ruby, TEST_GEM_SCRIPT, installed, spec.version.to_s)
+      executable = File.join(File.dirname(installed), "exe", "mlx_lm")
+      cli_env = smoke_env.merge("RUBYLIB" => ([installed] + runtime_paths).join(File::PATH_SEPARATOR))
+      sh(cli_env, RbConfig.ruby, executable, "--version")
     end
 
     if defined?(Bundler) && Bundler.respond_to?(:with_unbundled_env)
@@ -229,18 +246,18 @@ namespace :gem do
 
   desc "Build gem package from mlx-ruby-lm.gemspec."
   task :build do
-    sh("gem", "build", GEMSPEC_FILE)
+    sh("gem", "build", GEMSPEC_FILE, "--strict")
   end
 
-  desc "Publish built gem package to RubyGems."
-  task push: :build do
+  desc "Publish the verified gem to RubyGems (manual release only)"
+  task push: "test:gem" do
     spec = Gem::Specification.load(GEMSPEC_FILE)
     raise "Could not load gemspec: #{GEMSPEC_FILE}" unless spec
 
     gem_file = File.expand_path("#{spec.name}-#{spec.version}.gem", __dir__)
     raise "Built gem artifact not found: #{gem_file}" unless File.exist?(gem_file)
 
-    sh("gem", "push", gem_file)
+    sh("gem", "push", gem_file, "--host", spec.metadata.fetch("allowed_push_host"))
   end
 end
 

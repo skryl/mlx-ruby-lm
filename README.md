@@ -4,18 +4,17 @@
 
 Load a language model from a local checkpoint, generate and stream text, fine-tune adapters and serve OpenAI-style requests in Ruby.
 
-This development branch targets **MLX Ruby 0.33.0** and the released [MLX LM 0.32.2](https://github.com/ml-explore/mlx-lm/tree/v0.32.2) reference. Its registry covers all 126 architecture files in that release. A registry entry establishes how to resolve a configuration. See [model coverage](docs/models.md) for the numerical tests and limitations.
+Version 0.33.0 targets **MLX Ruby 0.33.0** and the released [MLX LM 0.32.2](https://github.com/ml-explore/mlx-lm/tree/v0.32.2) reference. Its registry covers all 126 architecture files in that release. A registry entry establishes how to resolve a configuration. See [model coverage](docs/models.md) for the numerical tests and limitations.
 
-## Install the development branch
+## Installation
 
-Use Ruby 3.4 or newer. Add both Git sources to your Gemfile while these versions are under development, then run `bundle install`.
+Use Ruby 3.4 or newer. For the RubyGems release, add this line to your Gemfile and run `bundle install`.
 
 ```ruby
-gem "mlx", git: "https://github.com/skryl/mlx-ruby.git",
-           branch: "update/mlx-0.33.0", submodules: true
-gem "mlx-ruby-lm", git: "https://github.com/skryl/mlx-ruby-lm.git",
-                   branch: "update/mlx-0.33.0"
+gem "mlx-ruby-lm", "~> 0.33.0"
 ```
+
+To test the source tree before publication, follow the [development checkout instructions](docs/installation.md#develop-and-test). The checkout pins an exact revision of MLX Ruby 0.33.0.
 
 The MLX extension builds native code. Read the [installation guide](docs/installation.md) for build prerequisites, GPU selection and the optional Python dependencies. Ruby loads local safetensors and `tokenizer.json` directly. A cached Hugging Face repository ID works offline. Use `download: true` to invoke the optional `hf` command.
 
@@ -46,7 +45,7 @@ bundle exec mlx_lm server --model /path/to/model --host 127.0.0.1 --port 8080
 bundle exec mlx_lm convert --model /path/to/model --mlx-path ./packed --quantize --q-bits 4
 ```
 
-Run `bundle exec mlx_lm --help` to list the commands. The [CLI guide](docs/cli.md) also covers local fine-tuning, cached prompts, benchmarks and perplexity.
+Run `bundle exec mlx_lm --help` to list the commands. In a source checkout, use `bundle exec ruby exe/mlx_lm` to avoid a name collision with the Python CLI. The [CLI guide](docs/cli.md) also covers local fine-tuning, cached prompts, benchmarks and perplexity.
 
 ## Documentation
 
@@ -56,4 +55,5 @@ Run `bundle exec mlx_lm --help` to list the commands. The [CLI guide](docs/cli.m
 - [Generation and sampling](docs/generation-sampling.md)
 - [Server](docs/server.md)
 - [All documentation](docs/index.md)
+- [Package and release checks](docs/release.md)
 - [Changes in 0.33.0](CHANGELOG.md)

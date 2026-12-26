@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.33.0 · development branch
+## 0.33.0
 
 The Ruby binding target is MLX 0.33.0. The Python reference for LM features and model fixtures is MLX LM 0.32.2. The two packages have independent version numbers.
 
@@ -22,8 +22,9 @@ The Ruby binding target is MLX 0.33.0. The Python reference for LM features and 
 
 ### Migration
 
-- Use the paired Git branches in [the README](README.md) until the matching gems are published. The runtime requires Ruby 3.4 or newer, `mlx ~> 0.33.0`, `tokenizers ~> 0.6` and `webrick ~> 1.9`.
+- See [installation](docs/installation.md) for source builds before RubyGems publication. The runtime requires Ruby 3.4 or newer, `mlx ~> 0.33.0`, `tokenizers ~> 0.6` and `webrick ~> 1.9`.
 - `load_model` validates checkpoint keys and shapes by default. Use `strict: false` for intentional partial loads. Adapter overlays validate their own parameter names and shapes.
-- Qwen3 Next, the Qwen3.5 family and other formerly delegated models use upstream parameter names and per-layer caches. Older wrapper-specific checkpoints may need conversion from the original weights.
+- Qwen3 Next, the Qwen3.5 family, OLMoE and other formerly delegated models use upstream parameter names and per-layer caches. Older wrapper-specific checkpoints may need conversion from the original weights.
+- Phixtral and DBRX retain the original `Wqkv` checkpoint spelling. Plamo uses the nested `model.layers.layers` layout. Loading through `load_model` also accepts their previous Ruby key names.
 - Each `tokenizer.detokenizer` call creates a fresh decoder. Keep one instance for each stream.
 - Arbitrary checkpoint Jinja templates need Python 3 with Jinja2, or supply a Ruby callable. Network downloads are opt-in. Loading a model never imports checkpoint-provided Python architecture code.

@@ -4,10 +4,9 @@ Gem::Specification.new do |s|
   s.name        = "mlx-ruby-lm"
   s.version     = MlxLm::VERSION
   s.summary     = "LLM inference and fine-tuning on MLX for Ruby"
-  s.description = "A Ruby port of mlx-lm providing large language model inference, " \
-                  "quantization, LoRA fine-tuning, and an OpenAI-compatible server " \
-                  "built on the mlx gem. Supports Llama, Gemma, Qwen2, Phi3, Mixtral, " \
-                  "DeepSeek, and many more architectures."
+  s.description = "Load and serve language models with native MLX arrays in Ruby. " \
+                  "Stream or batch generation, cache prompts, convert safetensors " \
+                  "checkpoints and fine-tune LoRA or DoRA adapters."
   s.authors     = ["Alex Skryl"]
   s.email       = ["rut216@gmail.com"]
   s.homepage    = "https://github.com/skryl/mlx-ruby-lm"
@@ -16,12 +15,15 @@ Gem::Specification.new do |s|
 
   s.metadata = {
     "homepage_uri" => s.homepage,
+    "allowed_push_host" => "https://rubygems.org",
+    "bug_tracker_uri" => "#{s.homepage}/issues",
+    "documentation_uri" => "#{s.homepage}/blob/main/docs/index.md",
     "source_code_uri" => "https://github.com/skryl/mlx-ruby-lm/tree/main",
     "changelog_uri" => "https://github.com/skryl/mlx-ruby-lm/blob/main/CHANGELOG.md",
   }
 
   s.files = Dir.chdir(__dir__) do
-    Dir["{lib,exe}/**/*", "LICENSE.txt", "README.md", "CHANGELOG.md"]
+    Dir["lib/**/*.rb", "exe/mlx_lm", "docs/**/*.md", "LICENSE.txt", "README.md", "CHANGELOG.md"].sort
   end
   s.bindir = "exe"
   s.executables = s.files.grep(%r{\Aexe/}) { |f| File.basename(f) }

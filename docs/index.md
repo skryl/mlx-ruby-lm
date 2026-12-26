@@ -9,6 +9,7 @@ Central hub for `mlx-ruby-lm` documentation.
 ## Core Pages
 
 - [Installation](installation.md)
+- [Package and release checks](release.md)
 - [CLI Usage](cli.md)
 - [Ruby APIs](ruby-apis.md)
 - [Models](models.md)
