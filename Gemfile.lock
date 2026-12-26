@@ -47,7 +47,7 @@ DEPENDENCIES
   minitest (~> 5.20)
   mlx!
   mlx-ruby-lm!
-  ostruct
+  ostruct (~> 0.5)
   rake (~> 13.0)
   safetensors (~> 0.2)
 
