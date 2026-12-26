@@ -1,7 +1,10 @@
+# frozen_string_literal: true
+
 require_relative "activations"
 require_relative "cache"
 require_relative "rope_utils"
-require_relative "switch_layers"
+require_relative "shared/experts"
+require_relative "shared/fp8"
 
 module MlxLm
   module Models
@@ -40,6 +43,7 @@ module MlxLm
         field :swa_head_dim, default: nil
         field :swa_v_head_dim, default: nil
         field :partial_rotary_factor, default: 1.0
+        field :attention_value_scale, default: nil
 
         def initialize(**kwargs)
           super
@@ -84,6 +88,7 @@ module MlxLm
           end
 
           @scale = @head_dim**(-0.5)
+          @value_scale = args.attention_value_scale
 
           self.q_proj = MLX::NN::Linear.new(dim, @n_heads * @head_dim, bias: false)
           self.k_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: false)
@@ -114,6 +119,8 @@ module MlxLm
           keys = keys.reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
           values = values.reshape([b, l, @n_kv_heads, @v_head_dim]).transpose([0, 2, 1, 3])
 
+          values = values * @value_scale if @value_scale
+
           if cache
             queries = rope.call(queries, offset: cache.offset)
             keys = rope.call(keys, offset: cache.offset)
@@ -123,32 +130,11 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = _scaled_dot_product_attention(queries, keys, values, mask)
+          output = Models.scaled_dot_product_attention(
+            queries, keys, values, cache: cache, scale: @scale, mask: mask, sinks: attention_sink_bias
+          )
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @v_head_dim])
           o_proj.call(output)
-        end
-
-        private
-
-        def _scaled_dot_product_attention(queries, keys, values, mask)
-          mx = MLX::Core
-
-          if attention_sink_bias
-            begin
-              return mx.scaled_dot_product_attention(
-                queries,
-                keys,
-                values,
-                @scale,
-                mask,
-                sinks: attention_sink_bias
-              )
-            rescue StandardError
-              # Fallback when sinks are unsupported by the local MLX runtime.
-            end
-          end
-
-          mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
         end
       end
 
@@ -182,44 +168,11 @@ module MlxLm
         mx = MLX::Core
 
         scores = mx.sigmoid(gates.astype(mx.float32))
-        orig_scores = scores
-        scores = scores + e_score_correction_bias
-
-        if n_group.to_i > 1
-          experts_per_group = scores.shape[-1] / n_group
-          scores = mx.unflatten(scores, -1, [n_group, experts_per_group])
-          group_scores = mx.topk(scores, 2, -1)
-          group_scores = mx.expand_dims(mx.sum(group_scores, -1), -1)
-
-          drop_count = n_group - topk_group.to_i
-          if drop_count > 0
-            group_idx = mx.argpartition(group_scores, drop_count - 1, -2)
-            take_ids = mx.array((0...drop_count).to_a, dtype: mx.int32)
-            group_idx = mx.take(group_idx, take_ids, -2)
-            scores = mx.put_along_axis(
-              scores,
-              mx.stop_gradient(group_idx),
-              mx.array(0.0),
-              -2
-            )
-          end
-
-          scores = mx.flatten(scores, -2, -1)
-        end
-
-        k = [top_k.to_i, scores.shape[-1]].min
-        inds = mx.argpartition(scores * -1.0, k - 1, -1)
-        take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-        inds = mx.take(inds, take_ids, -1)
-
-        selected_scores = mx.take_along_axis(orig_scores, inds, -1)
-        if k > 1 && norm_topk_prob
-          denominator = mx.expand_dims(mx.sum(selected_scores, -1), -1)
-          selected_scores = selected_scores / (denominator + 1e-20)
-        end
-
-        selected_scores = selected_scores * routed_scaling_factor.to_f
-        [inds, selected_scores]
+        indices, weights = Shared::Experts.select(
+          scores, top_k, bias: e_score_correction_bias, n_group: n_group, topk_group: topk_group,
+          mask_value: 0.0, normalize: top_k > 1 && norm_topk_prob
+        )
+        [indices, weights * routed_scaling_factor]
       end
 
       class MoEGate < MLX::NN::Module
@@ -332,8 +285,8 @@ module MlxLm
           h = embed_tokens.call(x)
           layer_cache = cache || [nil] * layers.length
 
-          full_mask = _create_attention_mask(h, layer_cache[ga_idx])
-          swa_mask = _create_attention_mask(
+          full_mask = Models.create_attention_mask(h, layer_cache[ga_idx])
+          swa_mask = Models.create_attention_mask(
             h,
             layer_cache[swa_idx],
             window_size: @sliding_window_size
@@ -345,43 +298,6 @@ module MlxLm
           end
 
           norm.call(h)
-        end
-
-        private
-
-        def _create_attention_mask(h, cache = nil, window_size: nil)
-          n = h.shape[1]
-          if cache && cache.respond_to?(:make_mask)
-            return cache.make_mask(n, window_size: window_size)
-          end
-
-          if window_size
-            offset = 0
-            if cache
-              offset = cache.offset if cache.respond_to?(:offset)
-              if cache.instance_variable_defined?(:@max_size)
-                max_size = cache.instance_variable_get(:@max_size)
-                offset = [max_size - 1, offset].min if max_size && max_size > 0
-              end
-            end
-            return _create_causal_mask(n, offset: offset, window_size: window_size) if offset + n > window_size
-          end
-
-          return nil if n == 1
-
-          "causal"
-        end
-
-        def _create_causal_mask(n, offset: 0, window_size: nil)
-          mx = MLX::Core
-          rinds = mx.arange(0, offset + n, 1, mx.int32).reshape([1, offset + n])
-          linds = mx.arange(offset, offset + n, 1, mx.int32).reshape([n, 1])
-
-          mask = mx.greater_equal(linds, rinds)
-          if window_size
-            mask = mx.logical_and(mask, mx.less(linds, mx.add(rinds, window_size)))
-          end
-          mask
         end
       end
 
@@ -400,40 +316,11 @@ module MlxLm
         end
 
         def sanitize(weights)
-          mx = MLX::Core
-          new_weights = {}
-
-          weights.each do |k, v|
-            if k.include?("weight_scale_inv")
-              wk = k.sub("_scale_inv", "")
-              if weights.key?(wk)
-                new_weights[wk] = _dequant(weights[wk], v)
-              end
-            elsif !new_weights.key?(k)
-              new_weights[k] = v
-            end
+          result = Shared.dequantize_fp8_weights(weights)
+          @args.num_hidden_layers.times do |i|
+            Shared::Experts.stack!(result, "model.layers.#{i}.mlp", @args.n_routed_experts)
           end
-
-          result = new_weights
-          @args.num_hidden_layers.times do |layer_idx|
-            prefix = "model.layers.#{layer_idx}"
-            %w[gate_proj down_proj up_proj].each do |proj|
-              %w[weight scales biases].each do |param|
-                first_key = "#{prefix}.mlp.experts.0.#{proj}.#{param}"
-                next unless result.key?(first_key)
-
-                expert_keys = (0...@args.n_routed_experts).map do |expert_idx|
-                  "#{prefix}.mlp.experts.#{expert_idx}.#{proj}.#{param}"
-                end
-                next unless expert_keys.all? { |key| result.key?(key) }
-
-                stacked = expert_keys.map { |key| result.delete(key) }
-                result["#{prefix}.mlp.switch_mlp.#{proj}.#{param}"] = mx.stack(stacked)
-              end
-            end
-          end
-
-          result.reject { |k, _| k.start_with?("model.mtp") }
+          result.reject { |key, _| key.start_with?("model.mtp") }
         end
 
         def layers
@@ -452,35 +339,6 @@ module MlxLm
               MlxLm::KVCache.new
             end
           end
-        end
-
-        private
-
-        def _dequant(weight, scale_inv)
-          mx = MLX::Core
-          dtype = mx.bfloat16
-          block_size = 128
-
-          dequantized = mx.from_fp8(weight, dtype: dtype)
-          m, n = dequantized.shape
-          pad_bottom = block_size * scale_inv.shape[0] - m
-          pad_side = block_size * scale_inv.shape[1] - n
-
-          dequantized = mx.pad(dequantized, [[0, pad_bottom], [0, pad_side]])
-          dequantized = dequantized.reshape([
-            (m + pad_bottom) / block_size,
-            block_size,
-            (n + pad_side) / block_size,
-            block_size,
-          ])
-
-          scaled = dequantized * scale_inv.reshape([scale_inv.shape[0], 1, scale_inv.shape[1], 1])
-          scaled = scaled.reshape([m + pad_bottom, n + pad_side])
-          scaled = mx.split(scaled, [m], 0)[0]
-          scaled = mx.split(scaled, [n], 1)[0]
-          scaled.astype(dtype)
-        rescue StandardError
-          weight
         end
       end
 

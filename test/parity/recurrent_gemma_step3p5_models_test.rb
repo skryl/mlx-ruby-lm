@@ -169,7 +169,10 @@ class RecurrentGemmaStep3P5ModelsStep3p5Test < Minitest::Test
 
     cache = model.make_cache
     assert_equal 3, cache.length
-    cache.each { |entry| assert_instance_of MlxLm::KVCache, entry }
+    assert_instance_of MlxLm::KVCache, cache[0]
+    assert_instance_of MlxLm::RotatingKVCache, cache[1]
+    assert_equal 4, cache[1].max_size
+    assert_instance_of MlxLm::KVCache, cache[2]
   end
 end
 

@@ -1,3 +1,8 @@
+# frozen_string_literal: true
+
+require_relative "activations"
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module Apertus
@@ -124,22 +129,13 @@ module MlxLm
         def call(inputs, cache: nil)
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
-          mask = _create_attention_mask(h, layer_cache[0])
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])
           end
 
           norm.call(h)
-        end
-
-        private
-
-        def _create_attention_mask(h, cache)
-          return cache.make_mask(h.shape[1]) if cache && cache.respond_to?(:make_mask)
-          return nil if h.shape[1] == 1
-
-          "causal"
         end
       end
 
@@ -149,16 +145,18 @@ module MlxLm
           self.args = args
           self.model_type = args.model_type
           self.model = ApertusModel.new(args)
-          self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)
+          self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false) unless args.tie_word_embeddings
         end
 
         def call(inputs, cache: nil)
           out = model.call(inputs, cache: cache)
-          lm_head.call(out)
+          args.tie_word_embeddings ? model.embed_tokens.as_linear(out) : lm_head.call(out)
         end
 
         def sanitize(weights)
           mx = MLX::Core
+          weights = weights.dup
+          weights.delete("lm_head.weight") if args.tie_word_embeddings
           weights.each do |k, v|
             if k.end_with?("alpha_p") || k.end_with?("alpha_n")
               weights[k] = mx.squeeze(v)

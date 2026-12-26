@@ -1,3 +1,8 @@
+# frozen_string_literal: true
+
+require_relative "activations"
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module InternLM3
@@ -99,18 +104,9 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: qkv_bias)
           self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: qkv_bias)
 
-          rope_scale = if args.rope_scaling && _config_value(args.rope_scaling, "rope_type") == "linear"
-            1.0 / _config_value(args.rope_scaling, "factor").to_f
-          else
-            2.0
-          end
-
-          self.rope = DynamicNTKScalingRoPE.new(
-            @head_dim,
-            max_position_embeddings: args.max_position_embeddings,
-            traditional: args.rope_traditional,
-            base: args.rope_theta,
-            scale: rope_scale
+          self.rope = Models.initialize_rope(
+            @head_dim, args.rope_theta, args.rope_traditional, args.rope_scaling,
+            max_position_embeddings: args.max_position_embeddings
           )
         end
 
@@ -137,15 +133,6 @@ module MlxLm
           output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
-        end
-
-        private
-
-        def _config_value(config, key, default = nil)
-          return default if config.nil? || !config.respond_to?(:key?)
-          return config[key] if config.key?(key)
-
-          config.fetch(key.to_sym, default)
         end
       end
 
@@ -205,6 +192,7 @@ module MlxLm
         def initialize(args)
           super()
           @args = args
+          self.model_type = args.model_type
           self.model = InternLM3Model.new(args)
           unless args.tie_word_embeddings
             self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)
