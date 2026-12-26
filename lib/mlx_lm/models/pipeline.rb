@@ -15,21 +15,19 @@ module MlxLm
         layers[@start_idx...@end_idx]
       end
 
-      def pipeline(group)
-        # Split layers in reverse so rank=0 gets the last layers and
-        # rank=pipeline_size-1 gets the first.
+      def pipeline(group, split: nil)
+        base, extra = layers.length.divmod(group.size)
+        split ||= Array.new(group.size) { |rank| rank < extra ? base + 1 : base }
+        unless split.size == group.size && split.all? { |n| n.is_a?(Integer) && n > 0 } && split.sum == layers.length
+          raise ArgumentError, "split must give a positive layer count for each rank and cover all layers"
+        end
+
+        # Rank 0 runs the last layers. Preserve their original checkpoint indices.
         @pipeline_rank = group.rank
         @pipeline_size = group.size
-        layers_per_rank = layers.length / @pipeline_size
-        extra = layers.length - (layers_per_rank * @pipeline_size)
-        layers_per_rank += 1 if @pipeline_rank < extra
-
-        @start_idx = (@pipeline_size - @pipeline_rank - 1) * layers_per_rank
-        @end_idx = @start_idx + layers_per_rank
-
-        self.layers = layers[0...@end_idx]
-        # Keep layer numbering stable for checkpoint loading.
-        self.layers[0...@start_idx] = Array.new(@start_idx, nil)
+        @start_idx = split.drop(@pipeline_rank + 1).sum
+        @end_idx = @start_idx + split.fetch(@pipeline_rank)
+        self.layers = Array.new(@start_idx) + layers[@start_idx...@end_idx]
         self
       end
     end

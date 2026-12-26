@@ -171,11 +171,10 @@ module MlxLm
         @traditional = traditional
       end
 
-      def call(x, offset: 0)
-        mx = MLX::Core
-        x = scale_rotary_part(x, mscale) unless mscale == 1.0
-
-        mx.rope(x, @dims, @traditional, nil, 1.0, offset, _freqs)
+      def call(x, offset: 0, scale: 1.0, inverse: false)
+        x = scale_rotary_part(x, inverse ? 1.0 / mscale : mscale) unless mscale == 1.0
+        freqs = inverse ? -_freqs : _freqs
+        MLX::Core.rope(x, @dims, @traditional, nil, scale, offset, freqs)
       end
 
       private
@@ -219,7 +218,59 @@ module MlxLm
       end
     end
 
+    class ProportionalRoPE < MLX::NN::Module
+      def initialize(dims:, rotated_dims:, traditional: false, base: 10_000.0, factor: 1.0)
+        super()
+        unless dims.even? && rotated_dims.even? && (0..dims).cover?(rotated_dims)
+          raise ArgumentError, "rotated_dims and dims must be even, with 0 <= rotated_dims <= dims"
+        end
+
+        @dims = dims
+        @traditional = traditional
+        mx = MLX::Core
+        exponents = mx.arange(0, rotated_dims, 2, mx.float32) / dims
+        frequencies = mx.power(base.to_f, exponents) * factor
+        # Infinite periods leave the other dimensions unchanged.
+        self._freqs = mx.concatenate([frequencies, mx.full([(dims - rotated_dims) / 2], Float::INFINITY)])
+      end
+
+      def call(x, offset: 0)
+        MLX::Core.rope(x, @dims, @traditional, nil, 1.0, offset, _freqs)
+      end
+    end
+
+    class DynamicNTKScalingRoPE < MLX::NN::Module
+      def initialize(dims:, max_position_embeddings:, traditional:, base:, factor:)
+        super()
+        raise ArgumentError, "Dynamic RoPE needs more than two dimensions" unless dims > 2
+        raise ArgumentError, "Missing maximum context length" unless max_position_embeddings&.positive?
+
+        @dims = dims
+        @max_length = max_position_embeddings
+        @traditional = traditional
+        @base = base
+        @factor = factor
+      end
+
+      def call(x, offset: 0)
+        last_offset = offset.is_a?(MLX::Core::Array) ? offset.max.item : offset
+        length = [x.shape[-2] + last_offset, @max_length].max
+        ratio = @factor * length.to_f / @max_length - (@factor - 1)
+        base = @base * ratio**(@dims.to_f / (@dims - 2))
+        MLX::Core.rope(x, @dims, @traditional, base, 1.0, offset)
+      end
+    end
+
     module_function
+
+    def apply_yarn_mscale(scale, scaling_config)
+      type = rope_config_value(scaling_config, "type") || rope_config_value(scaling_config, "rope_type", "default")
+      factor = rope_config_value(scaling_config, "factor", 1)
+      mscale = rope_config_value(scaling_config, "mscale_all_dim", 0)
+      return scale if type == "default" || !mscale || mscale.zero? || factor <= 1
+
+      scale * (0.1 * mscale * Math.log(factor) + 1.0)**2
+    end
 
     def initialize_rope(
       dims,
@@ -239,6 +290,18 @@ module MlxLm
       when "default", "linear"
         scale = rope_type == "linear" ? 1.0 / rope_config_value(scaling_config, "factor") : 1.0
         MLX::NN::RoPE.new(dims, traditional: traditional, base: base, scale: scale)
+      when "dynamic"
+        DynamicNTKScalingRoPE.new(
+          dims: dims, traditional: traditional, base: base,
+          max_position_embeddings: max_position_embeddings,
+          factor: rope_config_value(scaling_config, "factor")
+        )
+      when "proportional"
+        ProportionalRoPE.new(
+          dims: dims, traditional: traditional, base: base,
+          rotated_dims: (dims * rope_config_value(scaling_config, "partial_rotary_factor", 1.0)).to_i,
+          factor: rope_config_value(scaling_config, "factor", 1.0)
+        )
       when "llama3"
         Llama3RoPE.new(
           dims: dims,
@@ -305,6 +368,8 @@ module MlxLm
       SuScaledRoPE = MlxLm::Models::SuScaledRoPE
       Llama3RoPE = MlxLm::Models::Llama3RoPE
       YarnRoPE = MlxLm::Models::YarnRoPE
+      ProportionalRoPE = MlxLm::Models::ProportionalRoPE
+      DynamicNTKScalingRoPE = MlxLm::Models::DynamicNTKScalingRoPE
 
       module_function
 

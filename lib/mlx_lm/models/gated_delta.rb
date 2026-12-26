@@ -6,14 +6,26 @@ module MlxLm
       def compute_g(a_log, a, dt_bias)
         mx = MLX::Core
         decay = mx.exp(a_log.astype(mx.float32)) * MLX::NN.softplus(a + dt_bias)
-        mx.exp(
-          mx.multiply(-1.0, decay)
-        ).astype(a.dtype)
+        mx.exp(-decay)
+      end
+
+      def compute_lower_bound_g(a_log, a, dt_bias, lower_bound)
+        mx = MLX::Core
+        z = mx.exp(a_log.astype(mx.float32)) * (a.astype(mx.float32) + dt_bias)
+        mx.exp(mx.sigmoid(z) * lower_bound)
+      end
+
+      def normalize_qk(q, k, inv_scale:, eps:)
+        mx = MLX::Core
+        rms_eps = eps * inv_scale**2
+        [mx.rms_norm(q, nil, rms_eps) * inv_scale**2, mx.rms_norm(k, nil, rms_eps) * inv_scale]
       end
 
       def gated_delta_kernel(q, k, v, g, beta, state, mask = nil)
-        # TODO: Add a Metal custom-kernel specialization for prefill throughput parity.
-        gated_delta_ops(q, k, v, g, beta, state, mask)
+        # The native primitive zeros masked outputs. The LM API only masks the state update.
+        return gated_delta_ops(q, k, v, g, beta, state, mask) if mask
+
+        MLX::Core.gated_delta_update(q, k, v, g, beta, state)
       end
 
       def gated_delta_ops(q, k, v, g, beta, state = nil, mask = nil)
@@ -23,7 +35,7 @@ module MlxLm
         hv = v_shape[-2]
         dv = v_shape[-1]
 
-        state ||= mx.zeros([bsz, hv, dv, dk], q.dtype)
+        state ||= mx.zeros([bsz, hv, dv, dk], mx.float32)
 
         repeat_factor = hv / hk
         if repeat_factor > 1
@@ -72,21 +84,19 @@ module MlxLm
         dt_bias,
         state = nil,
         mask = nil,
-        use_kernel: true
+        use_kernel: true,
+        lower_bound: nil,
+        allow_neg_eigval: false
       )
-        mx = MLX::Core
-        beta = mx.sigmoid(b)
-        g = compute_g(a_log, a, dt_bias)
-
-        if state.nil?
-          bsz, = q.shape
-          dk = q.shape[-1]
-          hv = v.shape[-2]
-          dv = v.shape[-1]
-          state = mx.zeros([bsz, hv, dv, dk], q.dtype)
+        beta = MLX::Core.sigmoid(b)
+        beta = beta * 2.0 if allow_neg_eigval
+        g = if lower_bound.nil?
+          compute_g(a_log, a, dt_bias)
+        else
+          compute_lower_bound_g(a_log, a, dt_bias, lower_bound)
         end
 
-        if use_kernel && metal_kernel_available?
+        if use_kernel
           gated_delta_kernel(q, k, v, g, beta, state, mask)
         else
           gated_delta_ops(q, k, v, g, beta, state, mask)
@@ -118,19 +128,9 @@ module MlxLm
           state = mx.where(mask.reshape(mask_shape), state, old_state)
         end
 
-        [y, state]
+        [y.astype(q.dtype), state]
       end
       private_class_method :_gated_delta_step_ops
-
-      def metal_kernel_available?
-        mx = MLX::Core
-        return false unless mx.respond_to?(:metal_is_available) && mx.metal_is_available
-        return false unless mx.respond_to?(:default_device)
-
-        device = mx.default_device
-        device.respond_to?(:type) && device.type == :gpu
-      end
-      private_class_method :metal_kernel_available?
     end
   end
 end

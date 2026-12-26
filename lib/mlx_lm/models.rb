@@ -1,3 +1,5 @@
+require_relative "models/base"
+
 module MlxLm
   module Models
     # Model registry: maps architecture name to [Model, ModelArgs] classes.

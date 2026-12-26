@@ -108,9 +108,14 @@ class SwitchLayersPipelineMixinTest < Minitest::Test
     rank0 = DummyPipelineModel.new
     rank0.layers = (0...10).to_a
     rank0.pipeline(FakeGroup.new(0, 3))
-    assert_equal 8, rank0.start_idx
-    assert_equal 12, rank0.end_idx
-    assert_equal [nil, nil, nil, nil, nil, nil, nil, nil, 8, 9], rank0.layers
-    assert_equal [8, 9], rank0.pipeline_layers
+    assert_equal 6, rank0.start_idx
+    assert_equal 10, rank0.end_idx
+    assert_equal [nil, nil, nil, nil, nil, nil, 6, 7, 8, 9], rank0.layers
+    assert_equal [6, 7, 8, 9], rank0.pipeline_layers
+
+    base.pipeline(FakeGroup.new(1, 3), split: [1, 2, 3])
+    assert_equal [3, 4], base.pipeline_layers
+    assert_raises(ArgumentError) { base.pipeline(FakeGroup.new(1, 3), split: [2, 3]) }
+    assert_raises(ArgumentError) { base.pipeline(FakeGroup.new(1, 3), split: [2, 3, 0]) }
   end
 end
