@@ -31,9 +31,17 @@ class OnnxReportTask
               end
     REPORT_DIR.mkpath
     output, status = run_suite(command)
-    RAW_OUTPUT_PATH.write(output)
-
     models, test_summary, warnings = parse_output(output)
+
+    # Compact snapshots retain every unsupported invocation, without duplicating
+    # thousands of successful node records in JSON and the console transcript.
+    if ENV["ONNX_REPORT_COMPACT"] == "1"
+      models.each_value { |row| row["compat_report"]&.delete("nodes") }
+      statuses = output.each_line.select { |line| line.match?(/^\s*\[ONNX\]/) }.map(&:strip)
+      summary_line = output.each_line.find { |line| line.match?(SUMMARY_LINE_RE) }
+      output = [*statuses.sort, summary_line&.strip].compact.join("\n") + "\n"
+    end
+    RAW_OUTPUT_PATH.write(output)
     model_rows = models.values.sort_by { |entry| entry["model_type"] }
 
     unsupported_union = model_rows

@@ -13,8 +13,20 @@ TEST_DEVICE_CHOICES = %w[cpu gpu].freeze
 DEFAULT_TEST_DEVICES = %w[cpu gpu].freeze
 GEMSPEC_FILE = File.expand_path("mlx-ruby-lm.gemspec", __dir__)
 GEM_VERSION_FILE = File.expand_path("lib/mlx_lm/version.rb", __dir__)
+TEST_GEM_DIR = File.expand_path("tmp/packages", __dir__)
 TEST_GEM_HOME = File.expand_path("tmp/gem_home", __dir__)
 TEST_GEM_SCRIPT = File.expand_path("tmp/gem_version_smoke_test.rb", __dir__)
+
+def lm_gemspec
+  Gem::Specification.load(GEMSPEC_FILE) || raise("Could not load gemspec: #{GEMSPEC_FILE}")
+end
+
+def build_lm_gem(directory, spec = lm_gemspec)
+  FileUtils.mkdir_p(directory)
+  artifact = File.join(directory, spec.file_name)
+  sh("gem", "build", GEMSPEC_FILE, "--strict", "--output", artifact)
+  artifact
+end
 
 def parse_test_devices(args)
   raw_values = []
@@ -110,12 +122,9 @@ namespace :test do
 
   desc "Install the gem in isolation and run a native forward pass"
   task :gem do
-    spec = Gem::Specification.load(GEMSPEC_FILE)
-    raise "Could not load gemspec: #{GEMSPEC_FILE}" unless spec
-
-    Rake::Task["gem:build"].invoke
-
-    gem_file = File.expand_path("#{spec.name}-#{spec.version}.gem", __dir__)
+    spec = lm_gemspec
+    # Leave the tracked release archive untouched when testing local changes.
+    gem_file = build_lm_gem(TEST_GEM_DIR, spec)
     raise "Built gem artifact not found: #{gem_file}" unless File.exist?(gem_file)
 
     package = Gem::Package.new(gem_file)
@@ -214,7 +223,7 @@ namespace :parity do
 end
 
 namespace :onnx do
-  desc "Generate ONNX reports from the compatibility tests or the full CPU suite (onnx:report[all])"
+  desc "Generate ONNX reports (onnx:report[all] for all CPU tests, ONNX_REPORT_COMPACT=1 for snapshots)"
   task :report, [:suite] do |_task, args|
     OnnxReportTask.run!(suite: args.fetch(:suite, "compat"))
   end
@@ -246,15 +255,13 @@ namespace :gem do
 
   desc "Build gem package from mlx-ruby-lm.gemspec."
   task :build do
-    sh("gem", "build", GEMSPEC_FILE, "--strict")
+    build_lm_gem(__dir__)
   end
 
   desc "Publish the verified gem to RubyGems (manual release only)"
   task push: "test:gem" do
-    spec = Gem::Specification.load(GEMSPEC_FILE)
-    raise "Could not load gemspec: #{GEMSPEC_FILE}" unless spec
-
-    gem_file = File.expand_path("#{spec.name}-#{spec.version}.gem", __dir__)
+    spec = lm_gemspec
+    gem_file = File.join(TEST_GEM_DIR, spec.file_name)
     raise "Built gem artifact not found: #{gem_file}" unless File.exist?(gem_file)
 
     sh("gem", "push", gem_file, "--host", spec.metadata.fetch("allowed_push_host"))
