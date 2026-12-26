@@ -11,23 +11,32 @@ module MlxLm
         field :hidden_size
         field :num_hidden_layers
         field :intermediate_size
-        field :mlp_bias
+        field :mlp_bias, default: false
         field :num_attention_heads
-        field :attention_bias
+        field :attention_bias, default: false
         field :rms_norm_eps
         field :vocab_size
-        field :num_key_value_heads
+        field :num_key_value_heads, default: nil
         field :max_position_embeddings
-        field :rope_theta
-        field :post_norm
-        field :qk_norm
-        field :tie_word_embeddings
+        field :rope_theta, default: nil
+        field :post_norm, default: false
+        field :qk_norm, default: true
+        field :tie_word_embeddings, default: false
         field :rope_traditional, default: false
         field :rope_scaling, default: nil
+        field :rope_parameters, default: nil
+        field :output_vocab_size, default: nil
 
         def initialize(**kwargs)
           super
           @num_key_value_heads ||= @num_attention_heads
+          if @rope_parameters
+            @rope_theta = @rope_parameters.fetch("rope_theta", @rope_theta)
+            @rope_scaling ||= @rope_parameters
+          end
+          raise ArgumentError, "Apertus requires rope_theta or rope_parameters.rope_theta" unless @rope_theta
+
+          @output_vocab_size ||= @vocab_size
         end
       end
 
@@ -140,23 +149,30 @@ module MlxLm
       end
 
       class Model < MLX::NN::Module
-        def initialize(args)
+        def initialize(args, text: args, decoder: ApertusModel.new(text))
           super()
           self.args = args
           self.model_type = args.model_type
-          self.model = ApertusModel.new(args)
-          self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false) unless args.tie_word_embeddings
+          self.model = decoder
+          @text = text
+          unless text.tie_word_embeddings
+            self.lm_head = MLX::NN::Linear.new(text.hidden_size, text.output_vocab_size, bias: false)
+          end
         end
 
         def call(inputs, cache: nil)
-          out = model.call(inputs, cache: cache)
-          args.tie_word_embeddings ? model.embed_tokens.as_linear(out) : lm_head.call(out)
+          out = language_model.call(inputs, cache: cache)
+          return lm_head.call(out) unless @text.tie_word_embeddings
+
+          # Apertus 1.5 reads image and audio tokens but only predicts text.
+          logits = language_model.embed_tokens.as_linear(out)
+          @text.output_vocab_size < @text.vocab_size ? logits[:ellipsis, 0...@text.output_vocab_size] : logits
         end
 
         def sanitize(weights)
           mx = MLX::Core
           weights = weights.dup
-          weights.delete("lm_head.weight") if args.tie_word_embeddings
+          weights.delete("lm_head.weight") if @text.tie_word_embeddings
           weights.each do |k, v|
             if k.end_with?("alpha_p") || k.end_with?("alpha_n")
               weights[k] = mx.squeeze(v)
@@ -166,7 +182,13 @@ module MlxLm
         end
 
         def layers
-          model.layers
+          language_model.layers
+        end
+
+        private
+
+        def language_model
+          model
         end
       end
 
