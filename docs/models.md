@@ -2,7 +2,33 @@
 
 [Documentation index](index.md)
 
-The registry contains 130 architecture keys and 13 configuration aliases. It covers all 126 architectures and 12 aliases from [MLX LM v0.32.2](https://github.com/ml-explore/mlx-lm/tree/v0.32.2), plus Apertus 1.5, Flint, LFM3, Qwen4 Exp and the Apertus text alias from [MLX LM at bd0c171](https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5). The Ruby runtime uses MLX 0.33.0. Most applications can load a directory containing the model's config, tokenizer and safetensors directly.
+Version 0.33.0 has **130 architecture keys and 13 configuration aliases**. It covers all 126 architectures and 12 aliases from [Python MLX LM v0.32.2](https://github.com/ml-explore/mlx-lm/tree/v0.32.2), plus Apertus 1.5, Flint, LFM3, Qwen4 Exp and the Apertus text alias from [MLX LM at bd0c171](https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5). The Ruby binding and Python MLX LM have separate version numbers.
+
+[Choose a checkpoint](#choose-a-checkpoint) · [Published checkpoints](#published-checkpoints) · [Test scope](#what-the-tests-cover) · [Architecture keys](#architecture-keys) · [Aliases](#configuration-aliases)
+
+## Choose a checkpoint
+
+A checkpoint supplies the trained weights, configuration and tokenizer. The architecture key in `config.json` tells the loader which Ruby implementation to use. Many checkpoints can share one architecture.
+
+| Goal | What to look for |
+| --- | --- |
+| Try a small model locally | Start with the [4-bit SmolLM example](index.md#generate-your-first-completion). It uses a 135M-parameter model and a short prompt. |
+| Complete text | Use a base model with a plain string. In the CLI, `--ignore-chat-template` keeps the prompt as entered. |
+| Converse or follow instructions | Pick an instruction-tuned checkpoint and keep its tokenizer and [chat template](loading-tokenization.md#tokenization-and-templates) from the same revision. |
+| Fit within a memory budget | Consider [pre-quantized weights](quantization.md#formats). Leave space for intermediate arrays and the [prompt cache](cache.md), which can grow with context length and batch size. |
+| Use images or other modalities | Check the specific implementation's input arguments. Many vision-language keys expose the text decoder only. The text CLI accepts text prompts. |
+
+To check the architecture before allocating weights, read the local configuration. For a large model you can download just `config.json` for this step.
+
+```ruby
+require "mlx_lm"
+
+config = MlxLm::LoadUtils.load_config("./model")
+model_class, args_class = MlxLm::Models.get_classes(config)
+p [config.fetch("model_type"), model_class.name, args_class.name]
+```
+
+Use the original `model_type` when looking up [aliases](#configuration-aliases). Class resolution alone cannot verify the weights. Once you have the [complete checkpoint](loading-tokenization.md#read-a-checkpoint), load it with the default strict checks.
 
 ```ruby
 require "mlx_lm"
@@ -11,9 +37,24 @@ model, tokenizer = MlxLm.load("./model")
 puts MlxLm.generate(model, tokenizer, "Once upon a time", max_tokens: 48)
 ```
 
+## Published checkpoints
+
+These three Hugging Face revisions were compared on CPU using the installed `mlx-ruby-lm` 0.33.0 gem and Python MLX LM 0.32.2, both with MLX 0.33.0. Each link opens the exact revision used.
+
+| Checkpoint | Revision |
+| --- | --- |
+| [mlx-community/SmolLM-135M-Instruct-4bit](https://huggingface.co/mlx-community/SmolLM-135M-Instruct-4bit/tree/642e06afe3fab57fd6cc518637c471af0a569e1e) | `642e06afe3fab57fd6cc518637c471af0a569e1e` |
+| [HuggingFaceTB/SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/tree/12fd25f77366fa6b3b4b768ec3050bf629380bac) | `12fd25f77366fa6b3b4b768ec3050bf629380bac` |
+| [mlx-community/Qwen3-0.6B-4bit](https://huggingface.co/mlx-community/Qwen3-0.6B-4bit/tree/73e3e38d981303bc594367cd910ea6eb48349da8) | `73e3e38d981303bc594367cd910ea6eb48349da8` |
+
+- With the plain prompt `The capital of France is`, every logit during prompt processing and the first cached decoding step matched exactly. Ruby and Python produced the same 12 greedy token IDs and decoded text.
+- For the user message `What is the capital of France?`, both implementations rendered the same template text and token IDs with `enable_thinking: false`. The decoded replies matched with a 12-token limit.
+
+These comparisons cover the listed revisions, inputs and CPU device. A different model revision, prompt, precision or device can change the result. To repeat the examples, use the [first completion and chat walkthrough](index.md#generate-your-first-completion) with the repository and revision from the same row.
+
 ## What the tests cover
 
-- The [parity inventory](../test/reports/python_ruby_parity_inventory_snapshot.json) links every registered key to a miniature configuration and a numerical test. The ONNX suite checks compatibility and export with small configurations. An [optional runtime check](model-internals.md#compare-onnx-runtime-with-ruby) compares CPU logits after export.
+- The [parity inventory](../test/reports/python_ruby_parity_inventory_snapshot.json) links each of the 130 registered keys to a miniature configuration and a numerical test. The [ONNX report](../test/reports/onnx_compat_full_report.md) records export coverage for these small configurations. An [optional runtime check](model-internals.md#compare-onnx-runtime-with-ruby) compares CPU logits with graph optimizations disabled and enabled.
 - Numerical parity tests use seeded synthetic checkpoints, strict weight loading and comparisons of full-sequence, prefill and next-token logits. Additional cases exercise quantized weights, batched caches, expert routing, checkpoint transformation and pipeline splits.
 - A vision-language model name usually selects its text decoder. The supported inputs depend on the individual model. For example, Muse Spark has a vision encoder and tests that combine image patches with text. Its Python reference uses upstream test formulas for the Metal-only kernels on CPU.
 - The OLMo reference uses token-by-token Python evaluation to avoid a mask error in v0.32.2. BitNet uses the Python Metal operation where available and a CPU unpacking and matrix multiplication reference otherwise. Qwen4 Exp uses indexed gathers and scaled dot-product attention for sparse prefill.

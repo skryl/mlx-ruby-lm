@@ -4,37 +4,59 @@
 
 ## Read a checkpoint
 
+Keep the files from a single model revision together. For a typical text model, `./model` should contain the following files.
+
+| Files | Purpose |
+| --- | --- |
+| `config.json` | Selects the [architecture](models.md#choose-a-checkpoint) and describes its dimensions and weight format. |
+| `model.safetensors` or a set of shards | Contains the parameters. When `model.safetensors.index.json` is present, the loader reads every shard named by its `weight_map`. Otherwise it reads all `model*.safetensors` files in the directory. |
+| `tokenizer.json` | Required by `MlxLm.load` to encode and decode text. You can load weights alone with `MlxLm::LoadUtils.load_model`. |
+| `tokenizer_config.json`, `chat_template.jinja`, `generation_config.json` | Optional metadata for special tokens, prompt formatting and end-of-sequence IDs. Keep these files when the checkpoint supplies them. |
+
+Load the model, tokenizer and resolved configuration together. Omit `return_config: true` when you only need the first two values.
+
 ```ruby
 require "mlx_lm"
 
-model, tokenizer, config = MlxLm.load(
-  "./model", return_config: true, lazy: true,
-  tokenizer_config: {eos_token: "<|endoftext|>"}
-)
+model, tokenizer, config = MlxLm.load("./model", return_config: true)
+p [config["model_type"], tokenizer.vocab_size, tokenizer.eos_token_ids.to_a]
 ```
 
-A local model directory contains `config.json`, `tokenizer.json` and `model*.safetensors`. If present, `model.safetensors.index.json` selects the shards. The loader reads them with native MLX, resolves the architecture, runs its checkpoint sanitization, creates any quantized modules and validates the parameter names and shapes. `lazy: true` leaves evaluation to the first operation. For a deliberately partial model, call `LoadUtils.load_model(path, strict: false)`.
+The loader resolves the architecture, reads tensors with native MLX, applies model-specific weight transformations and creates any quantized modules. Strict loading checks parameter names and shapes. Use `lazy: true` to defer evaluation until the first operation. Reserve `strict: false` for intentional partial loads, where some parameters may retain their initialized values.
 
-- `MlxLm.load(path)` returns `[model, tokenizer]`. Add `return_config: true` for the merged configuration.
-- `LoadUtils.load_model(path)` returns `[model, config]` and needs no tokenizer.
-- `LoadUtils.load_tokenizer(path)` creates just the tokenizer.
-- `model_config:` and `tokenizer_config:` override settings. `generation_config.json` can supply EOS IDs.
+- `MlxLm::LoadUtils.load_model(path)` returns `[model, config]`. `MlxLm::LoadUtils.load_tokenizer(path)` creates just the tokenizer. Both take a local directory.
+- `model_config:` and `tokenizer_config:` override settings. An `eos_token_id` in `generation_config.json` takes precedence over the value in `config.json`.
 - `adapter_path:` applies `adapter_config.json` and `adapters.safetensors`. Invalid adapter keys or shapes raise an error.
-- `LoadUtils.sharded_load` accepts tensor and pipeline groups. `pipeline_load` selects the default pipeline group. These require model support and a configured MLX distributed environment.
+- `MlxLm::LoadUtils.sharded_load` accepts tensor and pipeline groups. `pipeline_load` selects the default pipeline group. These require model support and a configured MLX distributed environment.
+- Custom architectures declaring `model_file` require an explicit Ruby `get_model_classes:` callable. The loader never executes architecture files supplied by the checkpoint.
 
-For a Hugging Face repository ID, `revision:` chooses a local snapshot using `HF_HUB_CACHE` or `HF_HOME`. Pass `download: true` for an explicit `hf download` call. The CLI handles credentials. A custom architecture named in a checkpoint needs an explicit Ruby `get_model_classes:` callable.
+## Use a Hugging Face snapshot
+
+`MlxLm.load` accepts an `owner/repository` ID as well as a path. Local directories take precedence. For an ID, the default cache is `~/.cache/huggingface/hub`. Setting `HF_HOME` changes it to `$HF_HOME/hub`. Setting `HF_HUB_CACHE` overrides both locations. The default revision is `main`. Pinning a commit keeps the tokenizer and weights reproducible across machines.
+
+```ruby
+require "mlx_lm"
+
+repo = "mlx-community/SmolLM-135M-Instruct-4bit"
+revision = "642e06afe3fab57fd6cc518637c471af0a569e1e"
+model, tokenizer = MlxLm.load(repo, revision: revision, download: true)
+```
+
+The explicit `download: true` call invokes the [optional `hf` CLI](installation.md#optional-tools) with its configured credentials. Omit it on subsequent runs to use the cached snapshot offline. If you used `hf download --local-dir ./model`, pass `"./model"` directly. The [troubleshooting guide](troubleshooting.md#checkpoint-errors) covers missing snapshots, shards and tokenizers.
 
 ## Tokenization and templates
 
 ```ruby
 ids = tokenizer.encode("Hello", add_special_tokens: false)
 puts tokenizer.decode(ids)
-tokenizer.add_eos_token("50256")
 messages = [{role: "user", content: "Hello"}]
 prompt = tokenizer.apply_chat_template(messages, tokenize: false)
+puts prompt
 ```
 
-`encode_batch` and `batch_decode` work with lists. The wrapper exposes `bos_token`, `eos_token`, their IDs and `eos_token_ids`. A detokenizer is stateful. Obtain one decoder for an entire stream and call `finalize` once to flush remaining bytes.
+Use `tokenize: false` to inspect the rendered text. For [generation](generation-sampling.md), the default `tokenize: true` produces token IDs ready to pass to the model.
+
+`encode_batch` and `batch_decode` work with lists. The wrapper exposes `bos_token`, `eos_token`, their IDs and `eos_token_ids`. To add a stop token, call `tokenizer.add_eos_token` with a token or ID from the current vocabulary. A detokenizer is stateful. Obtain one decoder for an entire stream and call `finalize` once to flush remaining bytes.
 
 ```ruby
 decoder = tokenizer.detokenizer

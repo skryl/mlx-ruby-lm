@@ -2,6 +2,8 @@
 
 [Documentation index](index.md)
 
+Use the [source checkout](#develop-and-test) while 0.33.0 awaits publication. After both gems are published, [install from RubyGems](#install-from-rubygems) in an application. The package name is `mlx-ruby-lm`. Ruby code uses `require "mlx_lm"`.
+
 ## Requirements
 
 Use Ruby 3.4 or newer, Bundler, Git, CMake 3.25 or newer, a C++ compiler and the build dependencies of [MLX Ruby](https://github.com/skryl/mlx-ruby). On Apple silicon, install Xcode with its Metal toolchain. For CPU builds on Ubuntu, install `build-essential`, `patch`, `libopenblas-dev` and `liblapacke-dev`.
@@ -10,18 +12,26 @@ The runtime gems are `mlx ~> 0.33.0`, `tokenizers ~> 0.6` and `webrick ~> 1.9`. 
 
 ### Native gems on Ruby 4.1
 
-Prebuilt extensions for the locked `tokenizers` and `safetensors` gems cover Ruby through 4.0. On Ruby 4.1, install Bundler 4.1.4 or newer, stable Rust with Cargo and the libclang development files. Ubuntu provides `libclang-dev`. macOS includes libclang in the Xcode toolchain.
+**Ruby 3.4 and 4.0 users can skip this section.** Prebuilt extensions for the locked `tokenizers` and `safetensors` gems cover Ruby through 4.0. On Ruby 4.1, install Bundler 4.1.4 or newer, [stable Rust with Cargo](https://www.rust-lang.org/tools/install) and the libclang development files. Ubuntu provides `libclang-dev`. macOS includes libclang in the Xcode toolchain.
 
 These gems pin Rust bindings that predate Ruby 4.1’s changes to match data and typed data. The included [Cargo helper](../script/cargo-ruby41) selects `rb-sys` 0.9.130 and `magnus` 0.8.5 when building the affected versions from source. It passes all other commands through to Cargo unchanged.
 
-Run the following in your shell before installing the gems. From a source checkout, use `export CARGO="$PWD/script/cargo-ruby41"`. For a published release, extract the same helper from the package first.
+Run the setup **before `bundle install`**, in the same shell. First choose the helper location that matches your installation.
+
+From the root of the source checkout, point Cargo at the included script.
+
+```bash
+export CARGO="$PWD/script/cargo-ruby41"
+```
+
+For a published release, extract the helper from the package before installing it. This lets RubyGems use the helper while it builds the dependencies.
 
 ```bash
 gem unpack mlx-ruby-lm -v 0.33.0
 export CARGO="$PWD/mlx-ruby-lm-0.33.0/script/cargo-ruby41"
 ```
 
-In either case, use these settings for `bundle install` or `gem install` on Ruby 4.1.
+For either location, use these settings in the current shell. The final line should print a Cargo version.
 
 ```bash
 export BUNDLE_FORCE_RUBY_PLATFORM=true
@@ -29,7 +39,10 @@ export RB_SYS_STABLE_API_COMPILED_FALLBACK=1
 if [ "$(uname -s)" = Darwin ]; then
   export LIBCLANG_PATH="$(dirname "$(xcrun --find clang)")/../lib"
 fi
+"$CARGO" --version
 ```
+
+Keep the extracted helper available through the install. Repeat the exports when rebuilding dependencies from a new shell. See [Ruby 4.1 build errors](troubleshooting.md#ruby-41-native-build-errors) if the compiler reports missing Ruby structures or fields.
 
 ## Install from RubyGems
 
@@ -42,11 +55,40 @@ gem "mlx-ruby-lm", "~> 0.33.0"
 
 ```bash
 bundle install
-bundle exec ruby -e 'require "mlx_lm"; abort unless MLX.native_available?'
 bundle exec mlx_lm --version
 ```
 
-The upstream model source tree is used for development comparisons. Normal model inference runs in Ruby. General Jinja templates use `python3 -I` with Jinja2 3.1.6 or newer. Install Jinja2 in the active virtual environment or provide `chat_template:` as a callable to `TokenizerWrapper`. Explicit remote downloads use `hf download` from `huggingface_hub`.
+## Verify the runtime
+
+From either a bundled application or a source checkout, check the Ruby, library and native binding versions without downloading a model.
+
+```bash
+bundle exec ruby -e '
+  require "mlx_lm"
+  abort "MLX native extension unavailable" unless MLX.native_available?
+  puts "Ruby #{RUBY_VERSION}, mlx-ruby-lm #{MlxLm::VERSION}, mlx #{MLX::VERSION}"
+  puts MLX::Core.arange(5).sum.item
+'
+```
+
+The last line should be `10`. Continue with [your first completion](index.md#generate-your-first-completion), or see [troubleshooting](troubleshooting.md) if the extension fails to load.
+
+## Optional tools
+
+Local, plain-text generation runs in Ruby with native MLX. Two optional features use external tools.
+
+| Feature | Requirement |
+| --- | --- |
+| Download a model with `download: true` or `--download` | The `hf` CLI from `huggingface_hub` on your `PATH`. A local directory or [cached snapshot](loading-tokenization.md#use-a-hugging-face-snapshot) works offline. |
+| Render a checkpoint's Jinja chat template | `python3 -I` with Jinja2 3.1.6 or newer. Alternatively, supply a [Ruby formatter](loading-tokenization.md#tokenization-and-templates). |
+
+To install both tools in a dedicated Python environment, run the following from your project directory. Keep the environment active when launching Ruby so the subprocesses find the same executables.
+
+```bash
+python3 -m venv .venv-lm
+source .venv-lm/bin/activate
+python3 -m pip install huggingface_hub 'Jinja2>=3.1.6'
+```
 
 ## Select a device
 
@@ -63,14 +105,24 @@ MLX_DEFAULT_DEVICE=gpu bundle exec ruby -e '
 
 ## Develop and test
 
-Check out the revision to test. Before the 0.33.0 merge, add `--branch update/mlx-0.33.0` to `git clone`. The two first-level submodules pin the Python model reference and Ruby binding source. Bundler builds the exact Git revision of the binding with its native submodules. This path works before RubyGems publication.
+The two first-level submodules pin the Python model reference and Ruby binding source. Bundler builds the exact Git revision of the binding with its native submodules. Before the 0.33.0 merge, use the update branch shown below. Once merged, omit `--branch update/mlx-0.33.0` to use the default branch.
 
 ```bash
-git clone https://github.com/skryl/mlx-ruby-lm.git
+git clone --branch update/mlx-0.33.0 https://github.com/skryl/mlx-ruby-lm.git
 cd mlx-ruby-lm
 git submodule update --init
+```
+
+On Ruby 4.1, complete the [native setup](#native-gems-on-ruby-41) now. Then install the bundle and invoke the Ruby CLI directly.
+
+```bash
 bundle install
 bundle exec ruby exe/mlx_lm --version
+```
+
+You can now [verify the runtime](#verify-the-runtime) and use the library. To work on the implementation, install the Python reference environment and run the development checks separately.
+
+```bash
 bundle exec rake test:deps
 export PATH="$PWD/.venv-test/bin:$PATH"
 bundle exec rake parity:inventory_check
