@@ -23,7 +23,7 @@ Gem::Specification.new do |s|
   }
 
   s.files = Dir.chdir(__dir__) do
-    Dir["lib/**/*.rb", "exe/mlx_lm", "docs/**/*.md", "LICENSE.txt", "README.md", "CHANGELOG.md"].sort
+    Dir["lib/**/*.rb", "exe/mlx_lm", "script/cargo-ruby41", "docs/**/*.md", "LICENSE.txt", "README.md", "CHANGELOG.md"].sort
   end
   s.bindir = "exe"
   s.executables = s.files.grep(%r{\Aexe/}) { |f| File.basename(f) }

@@ -130,7 +130,7 @@ namespace :test do
     package = Gem::Package.new(gem_file)
     package.verify
     raise "Unexpected packaged name or version" unless package.spec.full_name == spec.full_name
-    missing = %w[lib/mlx_lm.rb lib/mlx_lm/version.rb exe/mlx_lm LICENSE.txt CHANGELOG.md README.md] - package.contents
+    missing = %w[lib/mlx_lm.rb lib/mlx_lm/version.rb exe/mlx_lm script/cargo-ruby41 LICENSE.txt CHANGELOG.md README.md] - package.contents
     raise "Missing package files: #{missing.join(', ')}" unless missing.empty?
     puts "SHA256 #{Digest::SHA256.file(gem_file).hexdigest}  #{File.basename(gem_file)}"
 

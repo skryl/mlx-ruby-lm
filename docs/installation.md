@@ -10,14 +10,26 @@ The runtime gems are `mlx ~> 0.33.0`, `tokenizers ~> 0.6` and `webrick ~> 1.9`. 
 
 ### Native gems on Ruby 4.1
 
-The locked versions of `tokenizers` and `safetensors` provide prebuilt extensions through Ruby 4.0. On Ruby 4.1, install stable Rust with Cargo and the libclang development files before running Bundler. Ubuntu provides `libclang-dev`, and macOS includes libclang in the Xcode toolchain.
+Prebuilt extensions for the locked `tokenizers` and `safetensors` gems cover Ruby through 4.0. On Ruby 4.1, install Bundler 4.1.4 or newer, stable Rust with Cargo and the libclang development files. Ubuntu provides `libclang-dev`. macOS includes libclang in the Xcode toolchain.
+
+These gems currently pin Rust bindings that refer to `rb_matchext_struct`, which Ruby 4.1 removed. The included [Cargo helper](../script/cargo-ruby41) selects `rb-sys` 0.9.130 when building the affected versions from source. It passes all other commands through to Cargo unchanged.
+
+Run the following in your shell before installing the gems. From a source checkout, use `export CARGO="$PWD/script/cargo-ruby41"`. For a published release, extract the same helper from the package first.
+
+```bash
+gem unpack mlx-ruby-lm -v 0.33.0
+export CARGO="$PWD/mlx-ruby-lm-0.33.0/script/cargo-ruby41"
+```
+
+In either case, use these settings for `bundle install` or `gem install` on Ruby 4.1.
 
 ```bash
 export BUNDLE_FORCE_RUBY_PLATFORM=true
 export RB_SYS_STABLE_API_COMPILED_FALLBACK=1
+if [ "$(uname -s)" = Darwin ]; then
+  export LIBCLANG_PATH="$(dirname "$(xcrun --find clang)")/../lib"
+fi
 ```
-
-These settings select the source gems and let `rb-sys` compile its Ruby API bindings against the installed headers. Keep the second setting for a direct `gem install` as well.
 
 ## Install from RubyGems
 

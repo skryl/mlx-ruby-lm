@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# These two native gems lock rb-sys 0.9.124 or 0.9.127. Both try to bind the
+# rb_matchext_struct removed in Ruby 4.1. Update just that dependency in the unpacked
+# gem's Cargo workspace before rb_sys starts the build.
+case "${1:-}:$PWD" in
+  rustc:*/tokenizers-0.6.[34]/ext/tokenizers|rustc:*/tokenizers-0.7.0/ext/tokenizers|\
+  rustc:*/safetensors-0.2.2/ext/safetensors|rustc:*/safetensors-0.3.0/ext/safetensors)
+    cargo update -p rb-sys --precise 0.9.130
+    ;;
+esac
+exec cargo "$@"

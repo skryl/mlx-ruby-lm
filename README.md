@@ -8,7 +8,7 @@ Version 0.33.0 targets **MLX Ruby 0.33.0** and the released [MLX LM 0.32.2](http
 
 ## Installation
 
-Use Ruby 3.4 or newer. For the RubyGems release, add this line to your Gemfile and run `bundle install`.
+Use Ruby 3.4 or newer. On Ruby 4.1, [prepare the Rust extensions](docs/installation.md#native-gems-on-ruby-41) first. For the RubyGems release, add this line to your Gemfile and run `bundle install`.
 
 ```ruby
 gem "mlx-ruby-lm", "~> 0.33.0"
