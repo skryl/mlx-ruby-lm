@@ -1,10 +1,9 @@
 # frozen_string_literal: true
 
 require_relative "shared/decoder"
-require_relative "shared/causal_conv"
+require_relative "shared/mamba2"
 require_relative "activations"
 require_relative "rope_utils"
-require_relative "ssm"
 require_relative "switch_layers"
 
 module MlxLm
@@ -71,46 +70,13 @@ module MlxLm
         end
       end
 
-      class GraniteMoeHybridMamba2Mixer < MLX::NN::Module
+      class GraniteMoeHybridMamba2Mixer < Shared::Mamba2Mixer
         def initialize(args)
-          super()
-          mx = MLX::Core
-          @num_heads = args.mamba_n_heads
-          @head_dim = args.mamba_d_head
-          @groups = args.mamba_n_groups
-          @state_dim = args.mamba_d_state
-          @intermediate = @num_heads * @head_dim
-          @conv_dim = @intermediate + 2 * @groups * @state_dim
-          @time_step_limit = args.time_step_limit
-          self.conv1d = Shared.depthwise_conv(@conv_dim, args.mamba_d_conv, bias: args.mamba_conv_bias)
-          self.in_proj = MLX::NN::Linear.new(
-            args.hidden_size, @intermediate + @conv_dim + @num_heads, bias: args.mamba_proj_bias
-          )
-          self.dt_bias = mx.ones([@num_heads])
-          self.A_log = mx.log(mx.arange(1, @num_heads + 1, 1, mx.float32))
-          self.D = mx.ones([@num_heads])
-          self.norm = GraniteMoeHybridRMSNormGated.new(@intermediate, eps: args.rms_norm_eps)
-          self.out_proj = MLX::NN::Linear.new(@intermediate, args.hidden_size, bias: args.mamba_proj_bias)
-        end
-
-        def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
-          batch, length, = x.shape
-          gate, projected, dt = mx.split(in_proj.call(x), [@intermediate, @intermediate + @conv_dim], -1)
-          conv = MLX::NN.silu(Shared.causal_conv(projected, conv1d, cache, 0, mask: mask))
-          h, b, c = mx.split(conv, [@intermediate, @intermediate + @groups * @state_dim], -1)
-          h = h.reshape(batch, length, @num_heads, @head_dim)
-          b = b.reshape(batch, length, @groups, @state_dim)
-          c = c.reshape(batch, length, @groups, @state_dim)
-          y, state = SSM.ssm_update(
-            h, self.A_log, b, c, self.D.astype(h.dtype), dt, dt_bias, state: cache&.[](1),
-            time_step_limit: @time_step_limit, mask: mask, lengths: cache&.lengths
-          )
-          if cache
-            cache[1] = state
-            cache.advance(length)
+          super(args, heads: args.mamba_n_heads, head_dim: args.mamba_d_head,
+                groups: args.mamba_n_groups, state_dim: args.mamba_d_state,
+                kernel: args.mamba_d_conv, conv_bias: args.mamba_conv_bias) do |dim|
+            GraniteMoeHybridRMSNormGated.new(dim, eps: args.rms_norm_eps)
           end
-          out_proj.call(norm.call(y.reshape(batch, length, @intermediate), gate))
         end
       end
 

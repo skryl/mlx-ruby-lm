@@ -46,7 +46,8 @@ module MlxLm
         def call(x, mask: nil, cache: nil, attn_scale: nil)
           mx = MLX::Core
           b, length, = x.shape
-          query = @q_lora_rank ? q_b_proj.call(q_a_layernorm.call(q_a_proj.call(x))) : q_proj.call(x)
+          qr = q_a_layernorm.call(q_a_proj.call(x)) if @q_lora_rank
+          query = qr ? q_b_proj.call(qr) : q_proj.call(x)
           query = query.reshape(b, length, @num_heads, @head_dim).swapaxes(1, 2)
           q, q_pe = mx.split(query, [@nope_dim], -1)
           compressed, k_pe = mx.split(kv_a_proj_with_mqa.call(x), [@kv_rank], -1)
@@ -62,6 +63,8 @@ module MlxLm
             q_pe = q_pe * attn_scale
           end
           latent, k_pe = cache.update_and_fetch(latent, k_pe) if cache
+          # A sparse indexer can select cached keys using the same low-rank query.
+          latent, k_pe, mask = yield(qr, latent, k_pe) if block_given?
           output = attend(q, q_pe, latent, k_pe, cache, mask)
           output = gate_output(x, output.swapaxes(1, 2))
           self[@output_name].call(output.reshape(b, length, -1))

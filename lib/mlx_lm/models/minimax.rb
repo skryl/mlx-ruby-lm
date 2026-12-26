@@ -1,4 +1,8 @@
-require_relative "switch_layers"
+# frozen_string_literal: true
+
+require_relative "shared/distributed"
+require_relative "shared/experts"
+require_relative "shared/fp8"
 
 module MlxLm
   module Models
@@ -31,6 +35,37 @@ module MlxLm
         end
       end
 
+      def self.sharded_rms_norm(group)
+        lambda do |x, weight, eps|
+          mx = MLX::Core
+          upcast = x.astype(mx.float32)
+          total = mx.all_sum(mx.square(upcast).sum(axis: -1, keepdims: true), group: group)
+          norm = mx.rsqrt(total / (x.shape.last * group.size) + eps)
+          (upcast * norm * weight).astype(x.dtype)
+        end
+      end
+
+      class ShardedRMSNorm < MLX::NN::Module
+        def initialize(dims, eps: 1e-5, group: nil)
+          super()
+          @group = group || MLX::Core.init
+          @eps = eps
+          self.weight = MLX::Core.ones([dims / @group.size])
+        end
+
+        def call(x)
+          Minimax.sharded_rms_norm(@group).call(x, weight, @eps)
+        end
+
+        def self.from_rms_norm(norm, group: nil)
+          mx = MLX::Core
+          group ||= mx.init
+          sharded = new(norm.weight.shape.first, eps: norm.eps, group: group)
+          sharded.weight = mx.contiguous(mx.split(norm.weight, group.size, -1).fetch(group.rank))
+          sharded
+        end
+      end
+
       class Attention < MLX::NN::Module
         def initialize(args)
           super()
@@ -52,6 +87,19 @@ module MlxLm
           end
 
           self.rope = MLX::NN::RoPE.new(args.rotary_dim, traditional: false, base: args.rope_theta)
+        end
+
+        def shard(group)
+          self.q_proj = MLX::NN.shard_linear(q_proj, "all-to-sharded", group: group)
+          self.k_proj = MLX::NN.shard_linear(k_proj, "all-to-sharded", group: group)
+          self.v_proj = MLX::NN.shard_linear(v_proj, "all-to-sharded", group: group)
+          self.o_proj = MLX::NN.shard_linear(o_proj, "sharded-to-all", group: group)
+          if @use_qk_norm
+            self.q_norm = ShardedRMSNorm.from_rms_norm(q_norm, group: group)
+            self.k_norm = ShardedRMSNorm.from_rms_norm(k_norm, group: group)
+          end
+          @num_attention_heads /= group.size
+          @num_key_value_heads /= group.size
         end
 
         def call(x, mask: nil, cache: nil)
@@ -86,6 +134,8 @@ module MlxLm
       end
 
       class SparseMoeBlock < MLX::NN::Module
+        attr_accessor :sharding_group
+
         def initialize(args)
           super()
           mx = MLX::Core
@@ -100,21 +150,13 @@ module MlxLm
         def call(x)
           mx = MLX::Core
 
-          gates = gate.call(x.astype(mx.float32))
-          orig_scores = mx.sigmoid(gates)
-          scores = orig_scores + e_score_correction_bias
-
-          k = [[@num_experts_per_tok.to_i, 1].max, @num_local_experts.to_i].min
-          inds = mx.argpartition(scores * -1.0, k - 1, -1)
-          take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
-
-          scores = mx.take_along_axis(orig_scores, inds, -1)
-          scores = scores / (mx.expand_dims(mx.sum(scores, -1), -1) + 1e-20)
-          scores = scores.astype(x.dtype)
-
-          y = switch_mlp.call(x, inds)
-          mx.sum(y * mx.expand_dims(scores, -1), -2)
+          x = MLX::NN.sum_gradients(@sharding_group).call(x) if @sharding_group
+          gates = mx.sigmoid(gate.call(x.astype(mx.float32)))
+          indices, scores = Shared::Experts.select(gates, @num_experts_per_tok,
+                                                   bias: e_score_correction_bias, normalize: true)
+          y = switch_mlp.call(x, indices)
+          y = (y * mx.expand_dims(scores.astype(x.dtype), -1)).sum(axis: -2)
+          @sharding_group ? mx.all_sum(y, group: @sharding_group) : y
         end
       end
 
@@ -144,7 +186,7 @@ module MlxLm
         def call(inputs, mask: nil, cache: nil)
           h = embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
-          local_mask = mask || _create_attention_mask(h, layer_cache[0])
+          local_mask = mask || Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: local_mask, cache: layer_cache[i])
@@ -152,19 +194,15 @@ module MlxLm
 
           norm.call(h)
         end
-
-        private
-
-        def _create_attention_mask(h, cache)
-          n = h.shape[1]
-          return cache.make_mask(n) if cache && cache.respond_to?(:make_mask)
-          return nil if n == 1
-
-          "causal"
-        end
       end
 
+      MiniMaxAttention = Attention
+      MiniMaxSparseMoeBlock = SparseMoeBlock
+      MiniMaxDecoderLayer = DecoderLayer
+
       class Model < MLX::NN::Module
+        attr_reader :args
+
         def initialize(args)
           super()
           @args = args
@@ -183,48 +221,24 @@ module MlxLm
         end
 
         def sanitize(weights)
-          mx = MLX::Core
-          dequantized = {}
-
-          weights.each do |key, value|
-            if key.include?("weight_scale_inv")
-              weight_key = key.sub("_scale_inv", "")
-              next unless weights.key?(weight_key)
-
-              dequantized[weight_key] = _dequant(weights[weight_key], value)
-            elsif !dequantized.key?(key)
-              dequantized[key] = value
-            end
+          result = Shared.dequantize_fp8_weights(weights)
+          mapping = { "w1" => "gate_proj", "w2" => "down_proj", "w3" => "up_proj" }
+          @args.num_hidden_layers.times do |i|
+            Shared::Experts.stack!(result, "model.layers.#{i}.block_sparse_moe",
+                                   @args.num_local_experts, projections: mapping)
           end
-
-          result = dequantized
-          return result unless result.key?("model.layers.0.block_sparse_moe.experts.0.w1.weight")
-
-          mapping = {
-            "w1" => "gate_proj",
-            "w2" => "down_proj",
-            "w3" => "up_proj",
-          }
-          experts_count = @args.num_local_experts.to_i
-          return result if experts_count <= 0
-
-          @args.num_hidden_layers.times do |layer_idx|
-            prefix = "model.layers.#{layer_idx}"
-            mapping.each do |old_name, new_name|
-              first_key = "#{prefix}.block_sparse_moe.experts.0.#{old_name}.weight"
-              next unless result.key?(first_key)
-
-              expert_keys = (0...experts_count).map do |expert_idx|
-                "#{prefix}.block_sparse_moe.experts.#{expert_idx}.#{old_name}.weight"
-              end
-              next unless expert_keys.all? { |k| result.key?(k) }
-
-              stacked = expert_keys.map { |k| result.delete(k) }
-              result["#{prefix}.block_sparse_moe.switch_mlp.#{new_name}.weight"] = mx.stack(stacked)
-            end
-          end
-
           result
+        end
+
+        def shard(group = nil)
+          group ||= MLX::Core.init
+          layers.each do |layer|
+            layer.self_attn.shard(group)
+            mlp = layer.block_sparse_moe
+            mlp.sharding_group = group
+            Shared.shard_mlp(mlp.switch_mlp, group, in_place: true)
+          end
+          self
         end
 
         def layers
@@ -243,35 +257,6 @@ module MlxLm
               true
             end
           end
-        end
-
-        private
-
-        def _dequant(weight, scale_inv)
-          mx = MLX::Core
-          dtype = mx.bfloat16
-          block_size = 128
-
-          dequantized = mx.from_fp8(weight, dtype: dtype)
-          m, n = dequantized.shape
-          pad_bottom = block_size * scale_inv.shape[0] - m
-          pad_side = block_size * scale_inv.shape[1] - n
-
-          dequantized = mx.pad(dequantized, [[0, pad_bottom], [0, pad_side]])
-          dequantized = dequantized.reshape([
-            (m + pad_bottom) / block_size,
-            block_size,
-            (n + pad_side) / block_size,
-            block_size,
-          ])
-
-          scaled = dequantized * scale_inv.reshape([scale_inv.shape[0], 1, scale_inv.shape[1], 1])
-          scaled = scaled.reshape([m + pad_bottom, n + pad_side])
-          scaled = mx.split(scaled, [m], 0)[0]
-          scaled = mx.split(scaled, [n], 1)[0]
-          scaled.astype(dtype)
-        rescue StandardError
-          weight
         end
       end
 

@@ -9,7 +9,7 @@ class NemotronHPlamo2ModelsTest < Minitest::Test
     @mx = MLX::Core
   end
 
-  def test_nemotron_h_wrapper_construct_forward_shape_sanitize_mapping_and_cache
+  def test_nemotron_h_construct_forward_shape_sanitize_mapping_and_cache
     args = MlxLm::Models::NemotronH::ModelArgs.from_dict({
       "model_type" => "nemotron_h",
       "vocab_size" => 83,
@@ -24,8 +24,12 @@ class NemotronHPlamo2ModelsTest < Minitest::Test
       "mamba_head_dim" => 8,
       "conv_kernel" => 3,
       "layer_norm_epsilon" => 1e-5,
-      "hybrid_override_pattern" => ["M", "*"],
-      "tie_word_embeddings" => true,
+      "hybrid_override_pattern" => ["M", "*", "E"],
+      "ssm_state_size" => 4,
+      "n_groups" => 2,
+      "n_routed_experts" => 2,
+      "num_experts_per_tok" => 1,
+      "moe_intermediate_size" => 8,
     })
 
     model = MlxLm::Models::NemotronH::Model.new(args)
@@ -40,8 +44,8 @@ class NemotronHPlamo2ModelsTest < Minitest::Test
     expert1 = @mx.array([[5.0, 6.0], [7.0, 8.0]], dtype: @mx.float32)
     conv_weight = @mx.array((0...24).to_a, dtype: @mx.float32).reshape([4, 1, 6])
     weights = {
-      "backbone.layers.0.mixer.experts.0.up_proj.weight" => expert0,
-      "backbone.layers.0.mixer.experts.1.up_proj.weight" => expert1,
+      "backbone.layers.2.mixer.experts.0.up_proj.weight" => expert0,
+      "backbone.layers.2.mixer.experts.1.up_proj.weight" => expert1,
       "backbone.layers.0.mixer.in_proj.weight" => @mx.zeros([32, 32]).astype(@mx.float32),
       "backbone.layers.0.mixer.conv1d.weight" => conv_weight,
       "backbone.layers.0.norm.weight" => @mx.ones([32]).astype(@mx.float32),
@@ -49,31 +53,27 @@ class NemotronHPlamo2ModelsTest < Minitest::Test
     }
 
     sanitized = model.sanitize(weights)
-    stacked_experts = sanitized["model.layers.0.mlp_block.switch_mlp.up_proj.weight"]
-    mapped_in_proj = sanitized["model.layers.0.temporal_block.linear_x.weight"]
-    mapped_conv = sanitized["model.layers.0.temporal_block.conv_1d.weight"]
-    mapped_layer_norm = sanitized["model.layers.0.temporal_pre_norm.weight"]
-    mapped_final_norm = sanitized["model.final_norm.weight"]
-    @mx.eval(stacked_experts, mapped_in_proj, mapped_conv, mapped_layer_norm, mapped_final_norm)
+    stacked_experts = sanitized.fetch("backbone.layers.2.mixer.switch_mlp.fc1.weight")
+    mapped_conv = sanitized.fetch("backbone.layers.0.mixer.conv1d.weight")
+    @mx.eval(stacked_experts, mapped_conv)
 
-    refute sanitized.key?("backbone.layers.0.mixer.experts.0.up_proj.weight")
-    refute sanitized.key?("backbone.layers.0.mixer.experts.1.up_proj.weight")
-    refute sanitized.key?("backbone.layers.0.mixer.in_proj.weight")
-    refute sanitized.key?("backbone.layers.0.mixer.conv1d.weight")
-    refute sanitized.key?("backbone.layers.0.norm.weight")
-    refute sanitized.key?("backbone.norm_f.weight")
-    assert sanitized.key?("model.layers.0.mlp_block.switch_mlp.up_proj.weight")
-    assert sanitized.key?("model.layers.0.temporal_block.linear_x.weight")
-    assert sanitized.key?("model.layers.0.temporal_block.conv_1d.weight")
-    assert sanitized.key?("model.layers.0.temporal_pre_norm.weight")
-    assert sanitized.key?("model.final_norm.weight")
+    refute sanitized.key?("backbone.layers.2.mixer.experts.0.up_proj.weight")
+    refute sanitized.key?("backbone.layers.2.mixer.experts.1.up_proj.weight")
+    assert sanitized.key?("backbone.layers.0.mixer.in_proj.weight")
+    assert sanitized.key?("backbone.layers.0.norm.weight")
+    assert sanitized.key?("backbone.norm_f.weight")
     assert_equal [2, 2, 2], stacked_experts.shape
     assert_equal expert0.to_a, stacked_experts[0].to_a
     assert_equal expert1.to_a, stacked_experts[1].to_a
     assert_equal [4, 6, 1], mapped_conv.shape
+    assert_equal conv_weight.swapaxes(1, 2).to_a, mapped_conv.to_a
 
     cache = model.make_cache
+    assert_equal 3, model.layers.length
     assert_equal 2, cache.length
+    assert_instance_of MlxLm::ArraysCache, cache.first
+    assert_instance_of MlxLm::KVCache, cache.last
+    assert_equal output.to_a, model.call(tokens, cache: cache).to_a
   end
 end
 

@@ -6,6 +6,7 @@ module MlxLm
       class ModelArgs < DeepseekV32::ModelArgs
         field :model_type, default: "glm_moe_dsa"
         field :rope_parameters, default: nil
+        field :indexer_rope_interleave, default: true
 
         def initialize(**kwargs)
           super

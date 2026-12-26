@@ -1,3 +1,11 @@
+# frozen_string_literal: true
+
+require_relative "../model_args"
+require_relative "../models"
+require_relative "base"
+require_relative "activations"
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module Granite
@@ -97,10 +105,11 @@ module MlxLm
       end
 
       class TransformerBlock < MLX::NN::Module
-        def initialize(args)
+        def initialize(args, feed_forward: MLP, name: :mlp)
           super()
           self.self_attn = Attention.new(args)
-          self.mlp = MLP.new(args)
+          @feed_forward = name
+          self[name] = feed_forward.new(args)
           self.input_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
           self.post_attention_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
           @residual_multiplier = args.residual_multiplier
@@ -109,16 +118,16 @@ module MlxLm
         def call(x, mask: nil, cache: nil)
           r = self_attn.call(input_layernorm.call(x), mask: mask, cache: cache)
           h = x + r * @residual_multiplier
-          r = mlp.call(post_attention_layernorm.call(h))
+          r = self[@feed_forward].call(post_attention_layernorm.call(h))
           h + r * @residual_multiplier
         end
       end
 
       class GraniteModel < MLX::NN::Module
-        def initialize(args)
+        def initialize(args, layer_class: TransformerBlock)
           super()
           self.embed_tokens = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
-          self.layers = Array.new(args.num_hidden_layers) { TransformerBlock.new(args) }
+          self.layers = Array.new(args.num_hidden_layers) { layer_class.new(args) }
           self.norm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
           @embedding_multiplier = args.embedding_multiplier
         end
@@ -138,11 +147,13 @@ module MlxLm
       end
 
       class Model < MLX::NN::Module
-        def initialize(args)
+        attr_reader :args
+
+        def initialize(args, decoder: GraniteModel)
           super()
           @args = args
           self.model_type = args.model_type
-          self.model = GraniteModel.new(args)
+          self.model = decoder.new(args)
           self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false) unless args.tie_word_embeddings
           @logits_scaling = args.logits_scaling
         end
@@ -159,6 +170,22 @@ module MlxLm
 
         def layers
           model.layers
+        end
+
+        def sanitize(weights)
+          args.tie_word_embeddings ? weights.except("lm_head.weight") : weights
+        end
+
+        # These projections have small block maxima. Low-bit floating point
+        # scales can underflow, so retain eight bits in converted checkpoints.
+        def quant_predicate
+          lambda do |path, _|
+            if path.end_with?("self_attn.o_proj", "mlp.down_proj") || path == "lm_head"
+              {group_size: 64, bits: 8}
+            else
+              true
+            end
+          end
         end
       end
 

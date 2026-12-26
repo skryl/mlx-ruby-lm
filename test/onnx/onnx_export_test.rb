@@ -691,7 +691,7 @@ module OnnxExportTestHelper
     configs.merge!(JSON.parse(File.read(path)))
   end.except("llama", "qwen2", "qwen3").freeze
 
-  HYBRID_CONFIGS = %w[qwen_hybrid decoder_updates].each_with_object({}) do |name, configs|
+  HYBRID_CONFIGS = %w[qwen_hybrid decoder_updates mixture_updates].each_with_object({}) do |name, configs|
     configs.merge!(JSON.parse(File.read(File.expand_path("../fixtures/#{name}.json", __dir__))))
   end.freeze
 
@@ -712,7 +712,6 @@ module OnnxExportTestHelper
     require "tmpdir"
 
     $LOAD_PATH.unshift File.expand_path("lib", __dir__)
-    $LOAD_PATH.unshift File.expand_path("mlx-ruby/lib", __dir__)
     require "mlx"
     require "mlx_lm"
 
