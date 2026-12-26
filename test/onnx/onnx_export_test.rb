@@ -691,7 +691,7 @@ module OnnxExportTestHelper
     configs.merge!(JSON.parse(File.read(path)))
   end.except("llama", "qwen2", "qwen3").freeze
 
-  HYBRID_CONFIGS = %w[qwen_hybrid decoder_updates mixture_updates attention_updates latent_updates routing_updates projection_updates].each_with_object({}) do |name, configs|
+  HYBRID_CONFIGS = %w[qwen_hybrid decoder_updates mixture_updates attention_updates latent_updates routing_updates projection_updates hybrid_updates legacy_updates].each_with_object({}) do |name, configs|
     configs.merge!(JSON.parse(File.read(File.expand_path("../fixtures/#{name}.json", __dir__))))
   end.freeze
 
@@ -930,6 +930,13 @@ module OnnxExportTestHelper
 
   def assert_onnx_compat_report(model_type)
     result = run_model_in_subprocess(model_type)
+
+    if onnx_full_export_enabled?
+      assert_equal "success", result["export"], "#{model_type}: #{result['export_error'] || result['fatal'] || result['stderr']}"
+      assert_nil result["compat_error"], "#{model_type}: #{result['compat_error']}"
+      assert_kind_of Hash, result["compat_report"], "#{model_type}: missing compatibility report"
+      assert_equal 0, result["compat_report"]["unsupported_nodes"], "#{model_type}: unsupported operators"
+    end
 
     if result["export"] == "timeout"
       skip "#{model_type}: ONNX compat subprocess timed out after #{result['timeout_seconds']}s"

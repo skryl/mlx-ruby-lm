@@ -214,9 +214,9 @@ namespace :parity do
 end
 
 namespace :onnx do
-  desc "Run compat-only ONNX suite and generate report artifacts under test/reports"
-  task :report do
-    OnnxReportTask.run!
+  desc "Generate ONNX reports from the compatibility tests or the full CPU suite (onnx:report[all])"
+  task :report, [:suite] do |_task, args|
+    OnnxReportTask.run!(suite: args.fetch(:suite, "compat"))
   end
 end
 
