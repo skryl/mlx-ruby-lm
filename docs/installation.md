@@ -54,7 +54,7 @@ bundle exec rake "test:all[cpu]"
 bundle exec rake test:gem
 ```
 
-The Python reference uses Python 3.12 in CI, MLX 0.33.0 and the checked-out MLX LM v0.32.2 submodule. The full CPU task runs the parity tests plus ONNX compatibility and export checks. The gem test installs into an isolated directory and executes a native forward pass.
+The CPU and Metal workflows test Ruby 3.4, 4.0 and 4.1. Each uses Python 3.12, MLX 0.33.0 and the checked-out MLX LM v0.32.2 submodule. The full CPU task runs the parity tests plus ONNX compatibility and export checks. The gem test installs into an isolated directory and executes a native forward pass.
 
 On a machine with an active GPU, run the same parity tests with a strict device check.
 
