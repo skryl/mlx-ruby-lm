@@ -1,170 +1,222 @@
-require_relative "falcon_h1"
+# frozen_string_literal: true
+
+require_relative "shared/decoder"
+require_relative "shared/causal_conv"
+require_relative "ssm"
 
 module MlxLm
   module Models
     module Plamo2
-      class ModelArgs < FalconH1::ModelArgs
+      class ModelArgs < BaseModelArgs
         field :model_type, default: "plamo2"
-        field :rope_theta, default: 10_000.0
+        field :hidden_size, default: 4096
+        field :num_hidden_layers, default: 32
+        field :rms_norm_eps, default: 1e-6
         field :tie_word_embeddings, default: true
-        field :hidden_size_per_head, default: nil
+        field :num_attention_heads, default: 32
+        field :num_key_value_heads, default: 4
+        field :hidden_size_per_head, default: 128
+        field :max_position_embeddings, default: 2048
+        field :attention_window_size, default: 2048
         field :full_attention_idx, default: nil
-        field :mamba_d_state, default: nil
-        field :mamba_num_heads, default: nil
+        field :mamba_d_state, default: 64
+        field :mamba_d_conv, default: 4
+        field :mamba_num_heads, default: 64
         field :mamba_step, default: 2
-        field :mamba_chunk_size, default: nil
+        field :mamba_chunk_size, default: 256
         field :mamba_enabled, default: true
+        field :intermediate_size, default: 13_312
+        field :vocab_size, default: 32_000
+      end
 
-        def initialize(**kwargs)
-          super
-          @head_dim = @hidden_size_per_head if kwargs.key?(:hidden_size_per_head) && !kwargs.key?(:head_dim) && !@hidden_size_per_head.nil?
-          @num_attention_heads ||= @mamba_num_heads
-          @num_key_value_heads ||= @num_attention_heads
-          @mamba_d_conv ||= 4
-          @attention_window_size ||= @max_position_embeddings
-          @block_types ||= _to_block_types
+      class RMSNorm < MLX::NN::Module
+        def initialize(hidden_size, eps: 1e-6, offset: 1.0)
+          super()
+          @eps, @offset = eps, offset
+          self.weight = MLX::Core.zeros([hidden_size])
         end
 
-        def to_falcon_h1_dict
-          hidden_size = @hidden_size
-          attention_heads = @num_attention_heads
-          inferred_head_dim = if !@head_dim.nil?
-            @head_dim
-          elsif !@hidden_size_per_head.nil?
-            @hidden_size_per_head
-          elsif !hidden_size.nil? && attention_heads.to_i > 0
-            hidden_size / attention_heads
-          else
-            64
-          end
-
-          {
-            "model_type" => @model_type,
-            "attention_bias" => @attention_bias,
-            "head_dim" => inferred_head_dim,
-            "hidden_size" => hidden_size,
-            "intermediate_size" => @intermediate_size,
-            "max_position_embeddings" => @max_position_embeddings,
-            "mamba_d_conv" => @mamba_d_conv,
-            "num_attention_heads" => attention_heads,
-            "num_hidden_layers" => @num_hidden_layers,
-            "num_key_value_heads" => @num_key_value_heads,
-            "rms_norm_eps" => @rms_norm_eps,
-            "rope_theta" => @rope_theta,
-            "vocab_size" => @vocab_size,
-            "tie_word_embeddings" => @tie_word_embeddings,
-            "attention_window_size" => @attention_window_size,
-            "block_types" => @block_types,
-          }
-        end
-
-        private
-
-        def _to_block_types
-          return @block_types if @block_types.is_a?(Array) && !@block_types.empty?
-
-          count = @num_hidden_layers.to_i
-          return nil if count <= 0
-
-          if @full_attention_idx.is_a?(Array) && !@full_attention_idx.empty?
-            full_attention = @full_attention_idx.map(&:to_i)
-            return Array.new(count) { |i| full_attention.include?(i) ? "attention" : "recurrent" }
-          end
-
-          return Array.new(count, "attention") unless @mamba_enabled
-
-          step = @mamba_step.to_i
-          step = 2 if step <= 1
-          midpoint = step / 2
-
-          if count <= midpoint
-            return Array.new(count) { |i| i == count - 1 ? "attention" : "recurrent" }
-          end
-
-          Array.new(count) { |i| (i % step) == midpoint ? "attention" : "recurrent" }
+        def call(x)
+          MLX::Core.rms_norm(x, weight + @offset, @eps)
         end
       end
 
-      class Model < MLX::NN::Module
-        def initialize(args)
+      class Mamba < MLX::NN::Module
+        def initialize(config)
           super()
-          @args = args
-          self.model_type = args.model_type
-          self.wrapped_model = FalconH1::Model.new(
-            FalconH1::ModelArgs.from_dict(args.to_falcon_h1_dict)
-          )
+          mx = MLX::Core
+          @heads = config.mamba_num_heads
+          @head_dim = config.hidden_size_per_head
+          @state_dim = config.mamba_d_state
+          @width = @heads * @head_dim
+          @eps = config.rms_norm_eps
+          time_dim = [64, config.hidden_size / 16].max
+          self.in_proj = MLX::NN::Linear.new(config.hidden_size, 2 * @width, bias: false)
+          self.conv1d = Shared.depthwise_conv(@width, config.mamba_d_conv)
+          self.bcdt_proj = MLX::NN::Linear.new(@width, time_dim + 2 * @state_dim, bias: false)
+          self.dt_proj = MLX::NN::Linear.new(time_dim, @heads, bias: false)
+          self.dt_bias = mx.zeros([@heads])
+          self.A_log = mx.log(mx.arange(1, @heads + 1, 1, mx.float32))
+          self.D = mx.ones([@heads])
+          self.dt_norm_weight = mx.ones([time_dim])
+          self.B_norm_weight = mx.ones([@state_dim])
+          self.C_norm_weight = mx.ones([@state_dim])
+          self.out_proj = MLX::NN::Linear.new(@width, config.hidden_size, bias: false)
         end
 
-        def call(inputs, cache: nil)
-          wrapped_model.call(inputs, cache: cache)
+        def call(x, mask: nil, cache: nil)
+          mx = MLX::Core
+          batch, length, = x.shape
+          # The checkpoint interleaves each head's gate and convolution input.
+          gate, projected = mx.split(in_proj.call(x).reshape(batch, length, @heads, -1), 2, -1)
+          conv = Shared.causal_conv(projected.reshape(batch, length, @width), conv1d, cache, 0, mask: mask)
+          hidden = MLX::NN.silu(conv)
+          b, c, dt = mx.split(bcdt_proj.call(hidden), [@state_dim, 2 * @state_dim], -1)
+          b = mx.rms_norm(b, self.B_norm_weight, @eps).reshape(batch, length, 1, @state_dim)
+          c = mx.rms_norm(c, self.C_norm_weight, @eps).reshape(batch, length, 1, @state_dim)
+          dt = dt_proj.call(mx.rms_norm(dt, dt_norm_weight, @eps))
+          out, state = SSM.ssm_update(
+            hidden.reshape(batch, length, @heads, @head_dim), self.A_log, b, c, self.D, dt, dt_bias,
+            state: cache&.[](1), mask: mask, lengths: cache&.lengths
+          )
+          if cache
+            cache[1] = state
+            cache.advance(length)
+          end
+          out_proj.call((MLX::NN.silu(gate) * out).reshape(batch, length, @width))
+        end
+      end
+
+      class Attention < MLX::NN::Module
+        def initialize(config)
+          super()
+          @heads = config.num_attention_heads
+          @kv_heads = config.num_key_value_heads
+          @head_dim = config.hidden_size_per_head
+          @scale = @head_dim**-0.5
+          self.qkv_proj = MLX::NN::Linear.new(config.hidden_size, (@heads + 2 * @kv_heads) * @head_dim, bias: false)
+          self.o_proj = MLX::NN::Linear.new(@heads * @head_dim, config.hidden_size, bias: false)
+          self.q_weight = MLX::Core.ones([@heads, @head_dim])
+          self.k_weight = MLX::Core.ones([@kv_heads, @head_dim])
+          self.rope = MLX::NN::RoPE.new(@head_dim)
+        end
+
+        def call(x, mask: nil, cache: nil)
+          mx = MLX::Core
+          batch, length, = x.shape
+          qkv = qkv_proj.call(x).reshape(batch, length, @heads + 2 * @kv_heads, @head_dim)
+          q, k, v = mx.split(qkv, [@heads, @heads + @kv_heads], 2).map { |t| t.swapaxes(1, 2) }
+          q = mx.rms_norm(q, nil, 1e-6) * mx.expand_dims(q_weight, 1)
+          k = mx.rms_norm(k, nil, 1e-6) * mx.expand_dims(k_weight, 1)
+          offset = cache&.offset || 0
+          q = rope.call(q, offset: offset)
+          k = rope.call(k, offset: offset)
+          k, v = cache.update_and_fetch(k, v) if cache
+          out = Models.scaled_dot_product_attention(q, k, v, cache: cache, scale: @scale, mask: mask)
+          o_proj.call(out.swapaxes(1, 2).reshape(batch, length, -1))
+        end
+      end
+
+      class MLP < MLX::NN::Module
+        def initialize(config)
+          super()
+          self.gate_up_proj = MLX::NN::Linear.new(config.hidden_size, config.intermediate_size * 2, bias: false)
+          self.down_proj = MLX::NN::Linear.new(config.intermediate_size, config.hidden_size, bias: false)
+        end
+
+        def call(x)
+          gate, up = MLX::Core.split(gate_up_proj.call(x), 2, -1)
+          down_proj.call(MLX::NN.silu(gate) * up)
+        end
+      end
+
+      class PlamoDecoderLayer < MLX::NN::Module
+        attr_reader :is_mamba
+
+        def initialize(config, is_mamba:)
+          super()
+          @is_mamba = is_mamba
+          self.mixer = is_mamba ? Mamba.new(config) : Attention.new(config)
+          self.mlp = MLP.new(config)
+          dim, eps = config.hidden_size, config.rms_norm_eps
+          self.pre_mixer_norm = RMSNorm.new(dim, eps: eps)
+          self.post_mixer_norm = RMSNorm.new(dim, eps: eps, offset: 0.2)
+          self.pre_mlp_norm = RMSNorm.new(dim, eps: eps)
+          self.post_mlp_norm = RMSNorm.new(dim, eps: eps, offset: 5**-1.5)
+        end
+
+        def call(x, cache: nil, mask: nil)
+          mixed = mixer.call(pre_mixer_norm.call(x), cache: cache, mask: mask)
+          h = x + post_mixer_norm.call(mixed)
+          h + post_mlp_norm.call(mlp.call(pre_mlp_norm.call(h)))
+        end
+      end
+
+      def self.is_mamba(config, index)
+        return false unless config.mamba_enabled
+        raise ArgumentError, "mamba_step must be greater than 1" unless config.mamba_step > 1
+
+        midpoint = config.mamba_step / 2
+        return index != config.num_hidden_layers - 1 if config.num_hidden_layers <= midpoint
+
+        index % config.mamba_step != midpoint
+      end
+
+      class PlamoDecoder < MLX::NN::Module
+        def initialize(config)
+          super()
+          self.layers = Array.new(config.num_hidden_layers) do |i|
+            PlamoDecoderLayer.new(config, is_mamba: Plamo2.is_mamba(config, i))
+          end
+          @ssm_idx = layers.index(&:is_mamba)
+          @fa_idx = layers.index { |layer| !layer.is_mamba }
+        end
+
+        def call(x, cache: nil)
+          attn_mask = Models.create_attention_mask(x, cache&.[](@fa_idx)) if @fa_idx
+          mamba_mask = Models.create_ssm_mask(x, cache&.[](@ssm_idx)) if @ssm_idx
+          layers.each_with_index do |layer, i|
+            x = layer.call(x, mask: layer.is_mamba ? mamba_mask : attn_mask, cache: cache&.[](i))
+          end
+          x
+        end
+      end
+
+      class PlamoModel < MLX::NN::Module
+        def initialize(config)
+          super()
+          self.embed_tokens = MLX::NN::Embedding.new(config.vocab_size, config.hidden_size)
+          self.layers = PlamoDecoder.new(config)
+          self.norm = RMSNorm.new(config.hidden_size, eps: config.rms_norm_eps)
+        end
+
+        def embedding_layer = embed_tokens
+
+        def call(inputs, cache: nil, input_embeddings: nil)
+          h = input_embeddings || embed_tokens.call(inputs)
+          norm.call(layers.call(h, cache: cache))
+        end
+      end
+
+      class Model < Shared::CausalLM
+        alias config args
+
+        def initialize(config)
+          super(config, PlamoModel.new(config))
         end
 
         def sanitize(weights)
-          normalized = weights.is_a?(Hash) ? weights.dup : weights.to_h
-          _split_gate_up_proj!(normalized)
-
-          remapped = {}
-          normalized.each do |key, value|
-            remapped[_remap_weight_key(key)] = value
+          weights.to_h do |key, value|
+            value = value.swapaxes(1, 2) if key.end_with?("conv1d.weight") && value.shape[-1] != 1
+            [key, value]
           end
-
-          wrapped_model.sanitize(remapped)
-        end
-
-        def layers
-          wrapped_model.layers
         end
 
         def make_cache
-          return nil unless wrapped_model.respond_to?(:make_cache)
-
-          wrapped_model.make_cache
+          layers.map { |layer| layer.is_mamba ? ArraysCache.new(2) : KVCache.new }
         end
 
-        private
-
-        def _split_gate_up_proj!(weights)
-          mx = MLX::Core
-          pattern = /\A(model\.layers(?:\.layers)?\.\d+\.mlp)\.gate_up_proj\.(weight|bias|scales|biases)\z/
-
-          weights.keys.each do |key|
-            match = pattern.match(key)
-            next unless match
-
-            prefix = match[1]
-            param = match[2]
-            gate_up = weights.delete(key)
-            mid = gate_up.shape[0] / 2
-            next if mid <= 0
-
-            gate_proj, up_proj = mx.split(gate_up, [mid], 0)
-            weights["#{prefix}.gate_proj.#{param}"] = gate_proj
-            weights["#{prefix}.up_proj.#{param}"] = up_proj
-          end
-        end
-
-        def _remap_weight_key(key)
-          mapped = key.dup
-          mapped = mapped.gsub("model.layers.layers.", "model.layers.")
-          mapped = mapped.gsub("model.norm.", "model.final_layernorm.")
-
-          mapped = mapped.gsub(/\.layers\.(\d+)\.pre_mixer_norm\./) { ".layers.#{$1}.input_layernorm." }
-          mapped = mapped.gsub(/\.layers\.(\d+)\.pre_mlp_norm\./) { ".layers.#{$1}.pre_ff_layernorm." }
-
-          mapped = mapped.gsub(".mixer.conv1d.", ".mamba.conv1d.")
-          mapped = mapped.gsub(".mixer.in_proj.", ".mamba.in_proj.")
-          mapped = mapped.gsub(".mixer.out_proj.", ".mamba.out_proj.")
-          mapped = mapped.gsub(".mixer.qkv_proj.", ".self_attn.q_proj.")
-          mapped = mapped.gsub(".mixer.q_proj.", ".self_attn.q_proj.")
-          mapped = mapped.gsub(".mixer.k_proj.", ".self_attn.k_proj.")
-          mapped = mapped.gsub(".mixer.v_proj.", ".self_attn.v_proj.")
-          mapped = mapped.gsub(".mixer.o_proj.", ".self_attn.o_proj.")
-          mapped = mapped.gsub(".mlp.gate_up_proj.", ".feed_forward.gate_proj.")
-          mapped = mapped.gsub(".mlp.gate_proj.", ".feed_forward.gate_proj.")
-          mapped = mapped.gsub(".mlp.up_proj.", ".feed_forward.up_proj.")
-          mapped = mapped.gsub(".mlp.down_proj.", ".feed_forward.down_proj.")
-          mapped
-        end
+        def layers = model.layers.layers
       end
 
       Models.register("plamo2", Model, ModelArgs)

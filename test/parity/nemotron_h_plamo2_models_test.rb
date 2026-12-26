@@ -82,7 +82,7 @@ class NemotronHPlamo2ModelsPlamo2Test < Minitest::Test
     @mx = MLX::Core
   end
 
-  def test_plamo2_wrapper_construct_forward_shape_sanitize_mapping_and_cache
+  def test_plamo2_construct_forward_shape_sanitize_mapping_and_cache
     args = MlxLm::Models::Plamo2::ModelArgs.from_dict({
       "model_type" => "plamo2",
       "hidden_size" => 32,
@@ -96,6 +96,8 @@ class NemotronHPlamo2ModelsPlamo2Test < Minitest::Test
       "attention_window_size" => 16,
       "mamba_d_conv" => 3,
       "mamba_step" => 2,
+      "mamba_num_heads" => 4,
+      "mamba_d_state" => 8,
       "mamba_enabled" => true,
       "intermediate_size" => 64,
       "vocab_size" => 71,
@@ -109,50 +111,32 @@ class NemotronHPlamo2ModelsPlamo2Test < Minitest::Test
     @mx.eval(output)
     assert_equal [1, 3, 71], output.shape
 
+    prefix = "model.layers.layers.0"
     gate_up = @mx.array((0...16).to_a, dtype: @mx.float32).reshape([8, 2])
-    expected_gate, expected_up = @mx.split(gate_up, [4], 0)
     conv_weight = @mx.array((0...24).to_a, dtype: @mx.float32).reshape([4, 1, 6])
     weights = {
-      "model.layers.layers.0.mlp.gate_up_proj.weight" => gate_up,
-      "model.layers.layers.0.mlp.down_proj.weight" => @mx.zeros([2, 4]).astype(@mx.float32),
-      "model.layers.layers.0.mixer.in_proj.weight" => @mx.zeros([32, 32]).astype(@mx.float32),
-      "model.layers.layers.0.mixer.conv1d.weight" => conv_weight,
-      "model.layers.layers.0.pre_mixer_norm.weight" => @mx.ones([32]).astype(@mx.float32),
-      "model.layers.layers.0.pre_mlp_norm.weight" => @mx.ones([32]).astype(@mx.float32),
-      "model.norm.weight" => @mx.ones([32]).astype(@mx.float32),
+      "#{prefix}.mlp.gate_up_proj.weight" => gate_up,
+      "#{prefix}.mlp.down_proj.weight" => @mx.zeros([2, 4]),
+      "#{prefix}.mixer.in_proj.weight" => @mx.zeros([64, 32]),
+      "#{prefix}.mixer.conv1d.weight" => conv_weight,
+      "#{prefix}.pre_mixer_norm.weight" => @mx.ones([32]),
+      "#{prefix}.pre_mlp_norm.weight" => @mx.ones([32]),
+      "model.norm.weight" => @mx.ones([32]),
     }
-
     sanitized = model.sanitize(weights)
-    mapped_gate = sanitized["model.layers.0.mlp_block.gate_proj.weight"]
-    mapped_up = sanitized["model.layers.0.mlp_block.up_proj.weight"]
-    mapped_down = sanitized["model.layers.0.mlp_block.down_proj.weight"]
-    mapped_in_proj = sanitized["model.layers.0.temporal_block.linear_x.weight"]
-    mapped_conv = sanitized["model.layers.0.temporal_block.conv_1d.weight"]
-    mapped_pre_mixer_norm = sanitized["model.layers.0.temporal_pre_norm.weight"]
-    mapped_pre_mlp_norm = sanitized["model.layers.0.channel_pre_norm.weight"]
-    mapped_final_norm = sanitized["model.final_norm.weight"]
-    @mx.eval(mapped_gate, mapped_up, mapped_down, mapped_in_proj, mapped_conv, mapped_pre_mixer_norm, mapped_pre_mlp_norm, mapped_final_norm)
-
-    refute sanitized.key?("model.layers.layers.0.mlp.gate_up_proj.weight")
-    refute sanitized.key?("model.layers.layers.0.mixer.in_proj.weight")
-    refute sanitized.key?("model.layers.layers.0.mixer.conv1d.weight")
-    refute sanitized.key?("model.layers.layers.0.pre_mixer_norm.weight")
-    refute sanitized.key?("model.layers.layers.0.pre_mlp_norm.weight")
-    refute sanitized.key?("model.norm.weight")
-    assert sanitized.key?("model.layers.0.mlp_block.gate_proj.weight")
-    assert sanitized.key?("model.layers.0.mlp_block.up_proj.weight")
-    assert sanitized.key?("model.layers.0.mlp_block.down_proj.weight")
-    assert sanitized.key?("model.layers.0.temporal_block.linear_x.weight")
-    assert sanitized.key?("model.layers.0.temporal_block.conv_1d.weight")
-    assert sanitized.key?("model.layers.0.temporal_pre_norm.weight")
-    assert sanitized.key?("model.layers.0.channel_pre_norm.weight")
-    assert sanitized.key?("model.final_norm.weight")
-    assert_equal expected_gate.to_a, mapped_gate.to_a
-    assert_equal expected_up.to_a, mapped_up.to_a
-    assert_equal [4, 6, 1], mapped_conv.shape
-
+    assert_equal weights.keys, sanitized.keys
+    assert_same gate_up, sanitized.fetch("#{prefix}.mlp.gate_up_proj.weight")
+    conv = sanitized.fetch("#{prefix}.mixer.conv1d.weight")
+    assert_equal [4, 6, 1], conv.shape
+    assert_equal conv_weight.swapaxes(1, 2).to_a, conv.to_a
+    assert_equal [true, false, true], model.layers.map(&:is_mamba)
+    assert_equal [128, 32], model.layers.first.mlp.gate_up_proj.weight.shape
     cache = model.make_cache
-    assert_equal 3, cache.length
+    assert_equal [MlxLm::ArraysCache, MlxLm::KVCache, MlxLm::ArraysCache], cache.map(&:class)
+    model.call(tokens, cache: cache)
+    assert_equal [1, 2, 32], cache.first[0].shape
+    assert_equal [1, 4, 8, 8], cache.first[1].shape
+    assert_equal 3, cache[1].offset
   end
 end
 

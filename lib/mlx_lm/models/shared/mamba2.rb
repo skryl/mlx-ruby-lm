@@ -9,7 +9,8 @@ module MlxLm
       # The input projection packs a gate, the depthwise convolution input
       # and one time step per head. Each architecture supplies its gated norm.
       class Mamba2Mixer < MLX::NN::Module
-        def initialize(args, heads:, head_dim:, groups:, state_dim:, kernel:, conv_bias:)
+        def initialize(args, heads:, head_dim:, groups:, state_dim:, kernel:, conv_bias:,
+                       out_bias: args.mamba_proj_bias)
           super()
           mx = MLX::Core
           @num_heads = heads
@@ -27,7 +28,7 @@ module MlxLm
           self.A_log = mx.log(mx.arange(1, @num_heads + 1, 1, mx.float32))
           self.D = mx.ones([@num_heads])
           self.norm = yield @intermediate
-          self.out_proj = MLX::NN::Linear.new(@intermediate, args.hidden_size, bias: args.mamba_proj_bias)
+          self.out_proj = MLX::NN::Linear.new(@intermediate, args.hidden_size, bias: out_bias)
         end
 
         def call(x, mask: nil, cache: nil)

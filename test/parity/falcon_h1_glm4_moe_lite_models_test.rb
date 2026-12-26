@@ -7,7 +7,7 @@ class FalconH1Glm4MoeLiteModelsH1Test < Minitest::Test
     @mx = MLX::Core
   end
 
-  def test_falcon_h1_wrapper_construct_forward_shape_sanitize_mapping_and_cache
+  def test_falcon_h1_construct_forward_shape_sanitize_mapping_and_cache
     args = MlxLm::Models::FalconH1::ModelArgs.from_dict({
       "model_type" => "falcon_h1",
       "hidden_size" => 32,
@@ -15,7 +15,12 @@ class FalconH1Glm4MoeLiteModelsH1Test < Minitest::Test
       "num_hidden_layers" => 2,
       "num_attention_heads" => 4,
       "num_key_value_heads" => 2,
+      "head_dim" => 8,
       "mamba_d_conv" => 3,
+      "mamba_d_ssm" => 32,
+      "mamba_n_heads" => 4,
+      "mamba_d_head" => 8,
+      "mamba_d_state" => 8,
       "rms_norm_eps" => 1e-5,
       "rope_theta" => 10_000.0,
       "vocab_size" => 89,
@@ -35,30 +40,34 @@ class FalconH1Glm4MoeLiteModelsH1Test < Minitest::Test
     conv_weight = @mx.array((0...24).to_a, dtype: @mx.float32).reshape([4, 1, 6])
     weights = {
       "model.layers.0.mamba.conv1d.weight" => conv_weight,
-      "model.layers.0.feed_forward.gate_proj.weight" => @mx.zeros([64, 32]).astype(@mx.float32),
-      "model.layers.0.temporal_block.linear_x.weight" => @mx.ones([32, 32]).astype(@mx.float32),
+      "model.layers.0.feed_forward.gate_proj.weight" => @mx.ones([64, 32]).astype(@mx.float32),
+      "model.layers.0.self_attn.v_proj.weight" => @mx.ones([32, 32]).astype(@mx.float32),
       "model.final_layernorm.weight" => @mx.ones([32]).astype(@mx.float32),
     }
 
     sanitized = model.sanitize(weights)
-    sanitized_conv = sanitized["model.layers.0.temporal_block.conv_1d.weight"]
-    sanitized_mlp = sanitized["model.layers.0.mlp_block.gate_proj.weight"]
-    sanitized_pass_through = sanitized["model.layers.0.temporal_block.linear_x.weight"]
-    sanitized_final_norm = sanitized["model.final_norm.weight"]
+    sanitized_conv = sanitized["model.layers.0.mamba.conv1d.weight"]
+    sanitized_mlp = sanitized["model.layers.0.feed_forward.gate_proj.weight"]
+    sanitized_pass_through = sanitized["model.layers.0.self_attn.v_proj.weight"]
+    sanitized_final_norm = sanitized["model.final_layernorm.weight"]
     @mx.eval(sanitized_conv, sanitized_mlp, sanitized_pass_through, sanitized_final_norm)
 
-    refute sanitized.key?("model.layers.0.mamba.conv1d.weight")
-    refute sanitized.key?("model.layers.0.feed_forward.gate_proj.weight")
-    refute sanitized.key?("model.final_layernorm.weight")
-    assert sanitized.key?("model.layers.0.temporal_block.conv_1d.weight")
-    assert sanitized.key?("model.layers.0.mlp_block.gate_proj.weight")
-    assert sanitized.key?("model.layers.0.temporal_block.linear_x.weight")
-    assert sanitized.key?("model.final_norm.weight")
+    assert_in_delta args.mlp_multipliers[0], sanitized_mlp[0, 0].item, 1e-5
+    assert_same weights["model.layers.0.self_attn.v_proj.weight"], sanitized_pass_through
+    assert_same weights["model.final_layernorm.weight"], sanitized_final_norm
+    assert sanitized.key?("model.layers.0.mamba.conv1d.weight")
+    assert sanitized.key?("model.layers.0.feed_forward.gate_proj.weight")
+    assert sanitized.key?("model.layers.0.self_attn.v_proj.weight")
+    assert sanitized.key?("model.final_layernorm.weight")
     assert_equal [4, 6, 1], sanitized_conv.shape
     assert_equal @mx.swapaxes(conv_weight, 1, 2).to_a, sanitized_conv.to_a
 
     cache = model.make_cache
     assert_equal 2, cache.length
+    cache.each do |pair|
+      assert_instance_of MlxLm::ArraysCache, pair[0]
+      assert_instance_of MlxLm::KVCache, pair[1]
+    end
   end
 end
 
