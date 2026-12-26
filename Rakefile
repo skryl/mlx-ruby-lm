@@ -90,13 +90,13 @@ namespace :test do
   end
 
   desc "Run full test suite including ONNX full export tests"
-  task :all do
+  task :all, [:devices] do |_task, args
     previous_full_export = ENV["ONNX_FULL_EXPORT"]
     ENV["ONNX_FULL_EXPORT"] = "1"
 
     begin
       Rake::Task[:test].reenable
-      Rake::Task[:test].invoke
+      Rake::Task[:test].invoke(*parse_test_devices(args))
     ensure
       if previous_full_export.nil?
         ENV.delete("ONNX_FULL_EXPORT")

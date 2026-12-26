@@ -2,15 +2,14 @@ name: CI
 
 on:
   push:
-    branches:
-      - master
-    paths-ignore:
-      - README.md
-      - docs/**
+    branches: [main]
+    paths-ignore: [README.md, "docs/**"]
   pull_request:
-    paths-ignore:
-      - README.md
-      - docs/**
+    paths-ignore: [README.md, "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -20,20 +19,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-14
-        ruby:
-          - "4.0.1"
+        os: [ubuntu-24.04, macos-15]
+        ruby: ["3.4", "4.0"]
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      OPENBLAS_NUM_THREADS: 1
+      TOKENIZERS_PARALLELISM: "false"
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
-          submodules: recursive
+          submodules: true
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
@@ -43,22 +41,32 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libopenblas-dev liblapack-dev liblapacke-dev gfortran
-          if [ ! -f /usr/include/lapacke.h ] && [ -f /usr/include/x86_64-linux-gnu/lapacke.h ]; then
-            sudo ln -s /usr/include/x86_64-linux-gnu/lapacke.h /usr/include/lapacke.h
-          fi
-          echo "CMAKE_INCLUDE_PATH=/usr/include/x86_64-linux-gnu:/usr/include" >> "$GITHUB_ENV"
+          sudo apt-get install -y build-essential patch libopenblas-dev liblapacke-dev
 
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+      - name: Install CMake
+        run: python -m pip install "cmake>=3.25,<4"
+
+      - uses: ruby/setup-ruby@v1
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
 
-      - name: Install test dependencies
+      - name: Install Python reference and verify the Ruby extension
         run: |
           bundle exec rake test:deps
           echo "${GITHUB_WORKSPACE}/.venv-test/bin" >> "$GITHUB_PATH"
+          bundle exec ruby -rmlx_lm -e 'abort unless MLX.native_available? && MLX::VERSION == "0.33.0"'
+          bundle exec rake parity:inventory_check
 
-      - name: Run all tests
-        run: bundle exec rake test:all
+      - name: Run CPU tests including full ONNX export
+        run: bundle exec rake "test:all[cpu]"
+
+      - name: Run Metal parity tests when the runner exposes a GPU
+        if: runner.os == 'macOS'
+        run: |
+          if bundle exec ruby -rmlx -e 'exit MLX::Core.metal_is_available'; then
+            MLX_DEFAULT_DEVICE=gpu bundle exec rake test:parity
+          fi
+
+      - name: Build and install the gem
+        run: bundle exec rake test:gem

@@ -1,9 +1,7 @@
 source "https://rubygems.org"
 
-gemspec
+gemspec glob: "*.gemspec"
 
-# Force CI/dependency resolution to use released mlx gem, not local submodule gemspecs.
-gem "mlx", ">= 0.30.7.6", "< 1.0"
-
-# Use local mlx-ruby submodule during development.
-# gem "mlx", path: "mlx-ruby"
+# Build the native extension with the same MLX sources as the binding branch.
+gem "mlx", git: "https://github.com/skryl/mlx-ruby.git",
+           branch: "update/mlx-0.33.0", submodules: true

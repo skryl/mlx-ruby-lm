@@ -27,7 +27,7 @@ Gem::Specification.new do |s|
   s.executables = s.files.grep(%r{\Aexe/}) { |f| File.basename(f) }
   s.require_paths = ["lib"]
 
-  s.add_dependency "mlx", ">= 0.30.7.5", "< 1.0"
+  s.add_dependency "mlx", "~> 0.33.0"
   s.add_dependency "safetensors", "~> 0.2"
   s.add_dependency "tokenizers", "~> 0.6"
 
