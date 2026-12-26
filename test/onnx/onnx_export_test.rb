@@ -686,7 +686,10 @@ module OnnxExportTestHelper
     configs.merge!(JSON.parse(File.read(path)))
   end.except("llama", "qwen2", "qwen3").freeze
 
+  HYBRID_CONFIGS = JSON.parse(File.read(File.expand_path("../fixtures/qwen_hybrid.json", __dir__))).freeze
+
   def tiny_config_for(model_type)
+    return HYBRID_CONFIGS.fetch(model_type) if HYBRID_CONFIGS.key?(model_type)
     return RELEASE_CONFIGS.fetch(model_type) if RELEASE_CONFIGS.key?(model_type)
 
     explicit = EXPLICIT_TINY_CONFIGS[model_type]
