@@ -25,7 +25,18 @@ module ModelParityHelpers
         for name, cfg in configs.items():
             mx.random.seed(19)
             module = importlib.import_module("mlx_lm.models." + name)
-            model = module.Model(module.ModelArgs.from_dict(cfg))
+            args = module.ModelArgs.from_dict(cfg)
+            # Both upstream Metal kernels divide the state width by 32.
+            # Catch incomplete SIMD groups in the fixtures even on CPU.
+            if hasattr(module, "ssm_update") and getattr(args, "mamba_enabled", True):
+                width = getattr(args, "ssm_state_size", None) or args.mamba_d_state
+            elif hasattr(module, "wkv7_kernel"):
+                width = args.head_dim
+            else:
+                width = None
+            if width is not None and (width < 32 or width % 32):
+                raise ValueError(f"{name} needs a multiple of 32 for Metal parity, got {width}")
+            model = module.Model(args)
             weights = [(k, v + mx.random.uniform(-0.04, 0.04, v.shape).astype(v.dtype))
                        for k, v in tree_flatten(model.parameters())]
             model.load_weights(weights)

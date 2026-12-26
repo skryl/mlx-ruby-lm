@@ -197,7 +197,7 @@
 [ONNX] pixtral: PASS — 278/278 nodes (100.0%) — missing: none
 [ONNX] pixtral: PASS — 278/278 nodes, 385401 bytes
 [ONNX] plamo2: PASS — 528/528 nodes (100.0%) — missing: none
-[ONNX] plamo2: PASS — 528/528 nodes, 88983 bytes
+[ONNX] plamo2: PASS — 528/528 nodes, 118453 bytes
 [ONNX] plamo3: PASS — 358/358 nodes (100.0%) — missing: none
 [ONNX] plamo3: PASS — 358/358 nodes, 50747 bytes
 [ONNX] plamo: PASS — 258/258 nodes (100.0%) — missing: none
