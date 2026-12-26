@@ -72,14 +72,20 @@ class Mlx033OperationsTest < Minitest::Test
 
   def test_nvfp4_expert_scales
     layer = Models::SwitchLayers::SwitchLinear.new(32, 16, 2, bias: true)
+    # Make an expert index mix-up observable, including repeated and reversed selections.
+    weights = (M.arange(512, dtype: M.float32).reshape([16, 32]) - 255.5) / 2048
+    layer.weight = M.stack([weights, weights * 4.0])
     quant = layer.to_quantized(mode: "nvfp4", global_scale: true)
     assert_arrays_close M.abs(layer.weight).max([-2, -1]).to_a, quant.global_scale.to_a
+    # Match MLX's test_gather_qmm_global_scale oracle. By default Metal
+    # dequantizes NVFP4 to bfloat16, rounding each weight before the sum.
     experts = 2.times.map do |i|
       M.dequantize(quant.weight[i], quant.scales[i], group_size: 16, bits: 4,
-        mode: "nvfp4", global_scale: quant.global_scale[i])
+        mode: "nvfp4", global_scale: quant.global_scale[i], dtype: layer.weight.dtype)
     end
     x = M.ones([1, 1, 1, 32])
-    indices = M.array([[1, 0]])
+    assert_equal [M.float32, M.float32], experts.map(&:dtype)
+    indices = M.array([[1, 0, 1]])
     expected = M.gather_mm(x, M.stack(experts).swapaxes(-1, -2), nil, indices)
     assert_arrays_close expected.to_a, quant.call(x, indices).to_a
     assert_raises(ArgumentError) { layer.to_quantized(global_scale: true, group_size: 32) }
