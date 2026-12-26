@@ -137,7 +137,22 @@ module MlxLm
       else
         raise ArgumentError, "Unsupported adapter type #{config['fine_tune_type']}"
       end
-      model.load_weights(File.join(path, "adapters.safetensors"), strict: false)
+      weights = WeightUtils.load_safetensors(File.join(path, "adapters.safetensors"))
+      allowed = MLX::Utils.tree_flatten(model.parameters).to_h
+      unless config["fine_tune_type"] == "full"
+        allowed.select! { |name, _| %w[lora_a lora_b m].include?(name.split(".").last) }
+      end
+      errors = weights.filter_map do |name, tensor|
+        parameter = allowed[name]
+        if parameter.nil?
+          "#{name} is not an adapter parameter"
+        elsif tensor.shape != parameter.shape
+          "#{name} has shape #{tensor.shape}, expected #{parameter.shape}"
+        end
+      end
+      raise ArgumentError, "Incompatible adapter tensors in #{path}\n#{errors.join("\n")}" unless errors.empty?
+
+      model.load_weights(weights, strict: false)
       model.eval
       model
     end

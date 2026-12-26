@@ -200,16 +200,25 @@ module MlxLm
 
     def load_adapters(model, path) = LoadUtils.load_adapters(model, path)
 
+    def remove_lora_layers(model)
+      replace_adapters(model) { |layer| layer["linear"] || layer["embedding"] }
+    end
+
     def fuse_adapters(model, dequantize: false)
+      replace_adapters(model) { |layer| layer.fuse(dequantize: dequantize) }
+    end
+
+    def replace_adapters(model)
       replacements = {}
       model.named_modules.each do |name, layer|
         next unless layer.is_a?(Adapter)
-        return layer.fuse(dequantize: dequantize) if name.empty?
+        return yield(layer) if name.empty?
 
-        replacements[name] = layer.fuse(dequantize: dequantize)
+        replacements[name] = yield(layer)
       end
       model.update_modules(MLX::Utils.tree_unflatten(replacements)) unless replacements.empty?
       model
     end
+    private_class_method :replace_adapters
   end
 end

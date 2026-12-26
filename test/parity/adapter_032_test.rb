@@ -57,6 +57,29 @@ class Adapter032Test < Minitest::Test
     end
   end
 
+  def test_adapter_overlay_rejects_wrong_shapes_and_non_adapter_tensors
+    klass, args = MlxLm::Models.get_classes(CONFIG)
+    source = klass.new(args.from_dict(CONFIG))
+    base = source.layers.last.self_attn.q_proj
+    params = {"rank" => 4, "scale" => 1.5, "keys" => ["self_attn.q_proj"]}
+    Tuner.linear_to_lora_layers(source, 1, params)
+    assert_instance_of Tuner::LoRALinear, source.layers.last.self_attn.q_proj
+    Tuner.remove_lora_layers(source)
+    assert_same base, source.layers.last.self_attn.q_proj
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "adapter_config.json"), JSON.generate("num_layers" => 1, "lora_parameters" => params))
+      weights = {
+        "model.layers.1.self_attn.q_proj.linear.weight" => MX.zeros([64, 64]),
+        "model.layers.1.self_attn.q_proj.lora_a" => MX.zeros([64, 8])
+      }
+      MX.save_safetensors(File.join(dir, "adapters.safetensors"), weights)
+      error = assert_raises(ArgumentError) { Tuner.load_adapters(source, dir) }
+      assert_includes error.message, "is not an adapter parameter"
+      assert_includes error.message, "expected [64, 4]"
+      assert_same base, source.layers.last.self_attn.q_proj.linear
+    end
+  end
+
   def test_expert_updates_are_routed_and_match_python
     expected = python_eval(<<~PY)
       import json
