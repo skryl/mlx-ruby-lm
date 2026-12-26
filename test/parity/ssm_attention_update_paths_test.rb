@@ -16,7 +16,7 @@ class SsmAttentionUpdatePathsTest < Minitest::Test
     actual = out.tolist.flatten
 
     expected = [-10.0, 0.0, 10.0].map do |v|
-      softplus = Math.log1p(Math.exp(v))
+      softplus = Math.log(1.0 + Math.exp(v))
       [[softplus, 0.1].max, 1.0].min
     end
 
