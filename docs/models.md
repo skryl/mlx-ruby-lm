@@ -13,9 +13,10 @@ puts MlxLm.generate(model, tokenizer, "Once upon a time", max_tokens: 48)
 
 ## What the tests cover
 
-- The inventory checks the Python filenames, Ruby classes and configuration aliases. The ONNX suite exercises compatibility and export on a small configuration for each registered key.
+- The [parity inventory](../test/reports/python_ruby_parity_inventory_snapshot.json) links every registered key to a miniature configuration and a numerical test. The ONNX suite checks compatibility and export with small configurations. An [optional runtime check](model-internals.md#compare-onnx-runtime-with-ruby) compares CPU logits after export.
 - Numerical parity tests use seeded synthetic checkpoints, strict weight loading and comparisons of full-sequence, prefill and next-token logits. Additional cases exercise quantized weights, batched caches, expert routing, checkpoint transformation and pipeline splits.
 - A vision-language model name usually selects its text decoder. The supported inputs depend on the individual model. For example, Muse Spark has a vision encoder and tests that combine image patches with text. Its Python reference uses upstream test formulas for the Metal-only kernels on CPU.
+- The OLMo reference uses token-by-token Python evaluation to avoid a mask error in v0.32.2. BitNet uses the Python Metal operation where available and a CPU unpacking and matrix multiplication reference otherwise. Qwen4 Exp uses indexed gathers and scaled dot-product attention for sparse prefill.
 - Registry and fixture coverage do not establish accuracy, memory needs or throughput for full-size production checkpoints. Validate the target checkpoint and hardware before deploying. Distributed tests include single-rank execution and simulated split layouts.
 
 ## Models added after the Python release

@@ -3,6 +3,7 @@
 require "json"
 require "open3"
 require "tmpdir"
+require_relative "../model_coverage"
 
 module OnnxExportTestHelper
   EXPLICIT_TINY_CONFIGS = {
@@ -686,7 +687,7 @@ module OnnxExportTestHelper
 
   # Keep the checkpoint parity tests and ONNX probes on the same small model
   # shapes. Legacy models retain their original ONNX fixture where available.
-  MAIN_CONFIGS = %w[apertus1p5 flint lfm3 qwen4_exp].to_h do |name|
+  MAIN_CONFIGS = ModelCoverage::ADDITIONS.to_h do |name|
     path = File.expand_path("../fixtures/main_models/#{name}.json", __dir__)
     [name, JSON.parse(File.read(path))]
   end.freeze
@@ -716,25 +717,14 @@ module OnnxExportTestHelper
     require "tmpdir"
 
     $LOAD_PATH.unshift File.expand_path("lib", __dir__)
-    require "mlx"
-    require "mlx_lm"
+    require File.expand_path("test/onnx/model_probe", __dir__)
 
     config = JSON.parse(ARGV[0])
     model_type = config["model_type"]
     result = { "model_type" => model_type }
 
     begin
-      mx = MLX::Core
-      mx.set_default_device(mx.cpu)
-      model_class, args_class = MlxLm::Models.get_classes(config)
-      args = args_class.from_dict(config)
-      model = model_class.new(args)
-
-      params = MLX::Utils.tree_flatten(model.parameters).map { |_, v| v }
-      mx.eval(*params) unless params.empty?
-
-      input = mx.array([[1, 2, 3]], dtype: mx.int32)
-      fun = ->(x) { model.call(x) }
+      fun, input = OnnxModelProbe.prepare(config)
 
       # Run compatibility report first (does not require full lowering)
       begin

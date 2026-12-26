@@ -18,7 +18,7 @@ bundle exec rake "test:all[cpu]"
 bundle exec rake test:gem
 ```
 
-The CPU suite checks model parity, generation, conversion, adapter training, serving and ONNX export. On a Mac with Metal, run a separate pass that fails if MLX selects CPU.
+The CPU suite checks model parity, generation, conversion, adapter training, serving and ONNX export. For CPU logit comparisons after export, run the [optional ONNX Runtime check](model-internals.md#compare-onnx-runtime-with-ruby). On a Mac with Metal, run a separate pass that fails if MLX selects CPU.
 
 ```bash
 MLX_DEFAULT_DEVICE=gpu DEVICE=gpu MLX_REQUIRE_GPU=1 bundle exec rake test:parity

@@ -223,6 +223,12 @@ namespace :parity do
 end
 
 namespace :onnx do
+  desc "Compare exported models against Ruby logits on CPU with ONNX Runtime"
+  task :runtime, [:model] do |_task, args|
+    require_relative "tasks/onnx_runtime_task"
+    OnnxRuntimeTask.run!(args.to_a)
+  end
+
   desc "Generate ONNX reports (onnx:report[all] for all CPU tests, ONNX_REPORT_COMPACT=1 for snapshots)"
   task :report, [:suite] do |_task, args|
     OnnxReportTask.run!(suite: args.fetch(:suite, "compat"))
