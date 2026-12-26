@@ -45,7 +45,7 @@ bundle exec rake test:parity
 bundle exec rake onnx:report
 ```
 
-The four models added since the Python release have separate checked-in checkpoints and logits from [MLX LM at bd0c171](https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5). Tests read these fixtures offline. To regenerate them with the test environment activated, fetch that revision in the submodule and run the generator. It reads a Git archive, leaving the release checkout in place.
+The four newer models and twelve additional configurations of existing architectures have separate checked-in checkpoints and logits from [MLX LM at bd0c171](https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5). Tests read these fixtures offline. To regenerate them with the test environment activated, fetch that revision in the submodule and run the generator. It reads a Git archive, leaving the release checkout in place.
 
 ```bash
 git -C mlx-lm fetch origin bd0c171d51c5791b9640688ae23b915cf3fdf4b5

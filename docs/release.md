@@ -2,7 +2,7 @@
 
 [Documentation index](index.md)
 
-The version lives in `lib/mlx_lm/version.rb`. For 0.33.0, the Ruby binding must satisfy `mlx ~> 0.33.0`. The Python reference is MLX LM v0.32.2. Four later models use [separate reference fixtures](model-internals.md) pinned to bd0c171. The development Gemfile and gitlink pin the binding used for tests. RubyGems installs the dependencies from `mlx-ruby-lm.gemspec`, so a consumer needs no Git branch, submodules or Python model checkout.
+The version lives in `lib/mlx_lm/version.rb`. For 0.33.0, the Ruby binding must satisfy `mlx ~> 0.33.0`. The Python reference is MLX LM v0.32.2. Four later models and twelve checkpoint variants use [separate reference fixtures](model-internals.md) pinned to bd0c171. The development Gemfile and gitlink pin the binding used for tests. RubyGems installs the dependencies from `mlx-ruby-lm.gemspec`, so a consumer needs no Git branch, submodules or Python model checkout.
 
 ## Build and verify locally
 

@@ -2,12 +2,13 @@
 
 ## 0.33.0
 
-The Ruby binding target is MLX 0.33.0. Most Python reference tests use MLX LM 0.32.2. Four newer models use fixtures pinned to bd0c171. The two packages have independent version numbers.
+The Ruby binding target is MLX 0.33.0. Most Python reference tests use MLX LM 0.32.2. Four newer models and twelve additional checkpoint variants use fixtures pinned to bd0c171. The two packages have independent version numbers.
 
 ### Models and inference
 
 - Add 20 architecture files, including Gemma 4, DeepSeek V4.1, Kimi K3, Muse Spark, MiniMax M3 VL, Mistral 4, GPT-J and Talkie. Resolve all 126 architecture keys and 12 configuration aliases from MLX LM 0.32.2.
 - Add Apertus 1.5, Flint, LFM3 and Qwen4 Exp from Python main, bringing the registry to 130 architectures and 13 aliases. Accept case variants and interchangeable hyphens and underscores in model names.
+- Support Mistral Medium FP8, Mistral configuration defaults, GLM 5.2 shared indexers, MiniMax M3.1 NVFP4, PLaMo3 YaRN, ERNIE expert routing bias and optional RoPE scaling in six existing decoders.
 - Update dense, routed-expert and recurrent decoders, attention masks, RoPE scaling, gated delta updates, state-space layers, checkpoint transforms and pipeline splits.
 - Support speculative decoding, input embeddings, streaming stop strings, per-prompt sampling, continuous batching, prompt reuse and generation statistics.
 - Keep cache dtypes and nested cache types in safetensors. Read earlier Ruby cache files with `_meta_offsets`.

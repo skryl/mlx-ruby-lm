@@ -28,6 +28,12 @@ puts MlxLm.generate(model, tokenizer, "Once upon a time", max_tokens: 48)
 | LFM3 | Gated attention, convolutional state and rotating caches for sliding attention. |
 | Qwen4 Exp | Compressed sparse attention, recurrent layers and n-gram embeddings. |
 
+The same upstream revision provides [12 additional checkpoint variants](../test/fixtures/main_models/variants) for existing architecture keys.
+
+- Mistral defaults and tied embeddings, plus Mistral Medium FP8 projections in raw and converted form.
+- GLM 5.2 shared attention indexers, MiniMax M3.1 NVFP4 weights, PLaMo3 instruction-model YaRN scaling and ERNIE 4.5 MoE routing bias.
+- Optional rotary scaling in Cohere, Gemma, Mixtral, Phi, StableLM and StarCoder2.
+
 The [fixture generator](../test/fixtures/main_models/generate.py) records fixed inputs, weights and Python logits. The Ruby tests check full sequences and cached prefill, continuation and single-token decoding after restoring a saved prompt cache. See [model internals](model-internals.md) for the reproduction command.
 
 ## Architecture keys
