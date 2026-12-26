@@ -16,12 +16,12 @@ Gem::Specification.new do |s|
 
   s.metadata = {
     "homepage_uri" => s.homepage,
-    "source_code_uri" => "https://github.com/skryl/mlx-ruby-lm",
+    "source_code_uri" => "https://github.com/skryl/mlx-ruby-lm/tree/main",
     "changelog_uri" => "https://github.com/skryl/mlx-ruby-lm/blob/main/CHANGELOG.md",
   }
 
   s.files = Dir.chdir(__dir__) do
-    Dir["{lib,exe}/**/*", "LICENSE.txt", "README.md"]
+    Dir["{lib,exe}/**/*", "LICENSE.txt", "README.md", "CHANGELOG.md"]
   end
   s.bindir = "exe"
   s.executables = s.files.grep(%r{\Aexe/}) { |f| File.basename(f) }

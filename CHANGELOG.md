@@ -1,0 +1,29 @@
+# Changelog
+
+## 0.33.0 · development branch
+
+The Ruby binding target is MLX 0.33.0. The Python reference for LM features and model fixtures is MLX LM 0.32.2. The two packages have independent version numbers.
+
+### Models and inference
+
+- Add 20 architecture files, including Gemma 4, DeepSeek V4.1, Kimi K3, Muse Spark, MiniMax M3 VL, Mistral 4, GPT-J and Talkie. Resolve all 126 upstream architecture keys and 12 configuration aliases.
+- Update dense, routed-expert and recurrent decoders, attention masks, RoPE scaling, gated delta updates, state-space layers, checkpoint transforms and pipeline splits.
+- Support speculative decoding, input embeddings, streaming stop strings, per-prompt sampling, continuous batching, prompt reuse and generation statistics.
+- Keep cache dtypes and nested cache types in safetensors. Read earlier Ruby cache files with `_meta_offsets`.
+- Read mixed affine, MXFP4, MXFP8 and NVFP4 weights through native MLX. Save sharded checkpoints with an index. Support per-expert scales, AWQ repacking and mixed affine conversion recipes.
+- Add streaming BPE and SentencePiece decoding, thinking markers, 14 tool-call formats and per-checkpoint chat templates.
+
+### Applications
+
+- Expose `MlxLm.load`, `MlxLm.convert`, `MlxLm.generate`, `MlxLm.stream_generate` and `MlxLm.batch_generate` alongside existing modules.
+- Add CLI commands for caching prompts, converting weights, local fine-tuning, benchmarking and perplexity. Apply generation flags such as seed and repetition penalty.
+- Add HTTP text completions alongside chat, stable IDs for streamed events, stop-string handling, token usage, tool-call parsing and optional log probabilities.
+- Add quantized LoRA and DoRA, per-expert LoRA, adapter fusion and removal, local JSONL datasets, masked loss, gradient accumulation and checkpointed training.
+
+### Migration
+
+- Use the paired Git branches in [the README](README.md) until the matching gems are published. The runtime requires Ruby 3.4 or newer, `mlx ~> 0.33.0`, `tokenizers ~> 0.6` and `webrick ~> 1.9`.
+- `load_model` validates checkpoint keys and shapes by default. Use `strict: false` for intentional partial loads. Adapter overlays validate their own parameter names and shapes.
+- Qwen3 Next, the Qwen3.5 family and other formerly delegated models use upstream parameter names and per-layer caches. Older wrapper-specific checkpoints may need conversion from the original weights.
+- Each `tokenizer.detokenizer` call creates a fresh decoder. Keep one instance for each stream.
+- Arbitrary checkpoint Jinja templates need Python 3 with Jinja2, or supply a Ruby callable. Network downloads are opt-in. Loading a model never imports checkpoint-provided Python architecture code.

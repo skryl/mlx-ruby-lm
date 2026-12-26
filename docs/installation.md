@@ -1,48 +1,65 @@
 # Installation
 
-[Back to Documentation Index](index.md)
+[Documentation index](index.md)
 
 ## Requirements
 
-- Ruby `>= 3.4`
-- Runtime gem dependencies:
-  - `mlx` `>= 0.30.7.5`, `< 1.0`
-  - `safetensors` `~> 0.2`
-  - `tokenizers` `~> 0.6`
+Use Ruby 3.4 or newer, Bundler, Git, CMake 3.25 or newer, a C++ compiler and the build dependencies of [MLX Ruby](https://github.com/skryl/mlx-ruby/tree/update/mlx-0.33.0). On Apple silicon, install Xcode with its Metal toolchain. For CPU builds on Ubuntu, install `build-essential`, `patch`, `libopenblas-dev` and `liblapacke-dev`.
 
-`mlx-ruby-lm` depends on the `mlx` gem runtime and follows its platform/runtime constraints.
+The runtime gems are `mlx ~> 0.33.0`, `tokenizers ~> 0.6` and `webrick ~> 1.9`. MLX loads tensors directly. The separate `safetensors` gem is a development dependency for interoperability tests.
 
-## Install from RubyGems
+## Add the update branch to a project
 
-```bash
-gem install mlx-ruby-lm
+```ruby
+source "https://rubygems.org"
+gem "mlx", git: "https://github.com/skryl/mlx-ruby.git",
+           branch: "update/mlx-0.33.0", submodules: true
+gem "mlx-ruby-lm", git: "https://github.com/skryl/mlx-ruby-lm.git",
+                   branch: "update/mlx-0.33.0"
 ```
-
-## Install with Bundler
-
-```bash
-bundle add mlx-ruby-lm
-bundle install
-```
-
-## Install from Source (Local Development)
-
-From the repository root:
 
 ```bash
 bundle install
-bundle exec ruby -Ilib exe/mlx_lm generate --help
+bundle exec ruby -rmlx_lm -e 'abort unless MLX.native_available?'
+bundle exec mlx_lm --version
 ```
 
-## Verify Installation
+The upstream model source tree is used for development comparisons. Normal model inference runs in Ruby. General Jinja templates use `python3 -I` with Jinja2 3.1.6 or newer. Install Jinja2 in the active virtual environment or provide `chat_template:` as a callable to `TokenizerWrapper`. Explicit remote downloads use `hf download` from `huggingface_hub`.
+
+## Select a device
+
+The default device is CPU. Set `MLX_DEFAULT_DEVICE=gpu` before loading the gem to request an available GPU. A system without a GPU can fall back to CPU. Verify the device if GPU execution is required.
 
 ```bash
-bundle exec ruby -Ilib -e 'require "mlx"; require "mlx_lm"; puts MlxLm::VERSION'
+MLX_DEFAULT_DEVICE=gpu bundle exec ruby -rmlx_lm -e '
+  mx = MLX::Core
+  abort "GPU unavailable" unless mx.is_available(mx.gpu) && mx.default_device == mx.gpu
+  p mx.device_info(mx.gpu)
+'
 ```
 
-## Next Steps
+## Develop and test
 
-- [Documentation Index](index.md)
-- [CLI Usage](cli.md)
-- [Ruby APIs](ruby-apis.md)
-- [Models](models.md)
+Clone the two first-level submodules for the pinned Python model reference and Ruby binding source. Bundler builds the Git dependency with its own recursive native submodules.
+
+```bash
+git clone --branch update/mlx-0.33.0 https://github.com/skryl/mlx-ruby-lm.git
+cd mlx-ruby-lm
+git submodule update --init
+bundle install
+bundle exec rake test:deps
+export PATH="$PWD/.venv-test/bin:$PATH"
+bundle exec rake parity:inventory_check
+bundle exec rake "test:all[cpu]"
+bundle exec rake test:gem
+```
+
+The Python reference uses Python 3.12 in CI, MLX 0.33.0 and the checked-out MLX LM v0.32.2 submodule. The full CPU task runs the parity tests plus ONNX compatibility and export checks. The gem test installs into an isolated directory and executes a native forward pass.
+
+On a machine with an active GPU, run the same parity tests with a strict device check.
+
+```bash
+MLX_DEFAULT_DEVICE=gpu DEVICE=gpu MLX_REQUIRE_GPU=1 bundle exec rake test:parity
+```
+
+The [GPU workflow](../.github/workflows/gpu.yml) probes the hardware and verifies a device operation first. ONNX export probes use CPU subprocesses.

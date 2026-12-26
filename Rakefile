@@ -106,7 +106,7 @@ namespace :test do
     end
   end
 
-  desc "Build gem, install into tmp/gem_home, and print installed gem version"
+  desc "Install the gem in isolation and run a native forward pass"
   task :gem do
     spec = Gem::Specification.load(GEMSPEC_FILE)
     raise "Could not load gemspec: #{GEMSPEC_FILE}" unless spec
@@ -120,11 +120,23 @@ namespace :test do
     FileUtils.mkdir_p(TEST_GEM_HOME)
     FileUtils.mkdir_p(File.dirname(TEST_GEM_SCRIPT))
 
-    smoke_script = <<~RUBY
-      require "rubygems"
-      gem_spec = Gem::Specification.find_by_name("mlx-ruby-lm")
-      version_file = File.join(gem_spec.full_gem_path, "lib", "mlx_lm", "version.rb")
-      load version_file
+    smoke_script = <<~'RUBY'
+      installed = File.expand_path(ARGV.fetch(0))
+      $LOAD_PATH.unshift(installed)
+      require "mlx_lm"
+      require "webrick"
+      abort "Loaded LM from the source checkout" unless $LOADED_FEATURES.include?(File.join(installed, "mlx_lm.rb"))
+      abort "MLX extension missing" unless MLX.native_available?
+      config = {
+        "model_type" => "llama", "hidden_size" => 16, "vocab_size" => 32, "num_hidden_layers" => 1,
+        "intermediate_size" => 24, "num_attention_heads" => 2, "num_key_value_heads" => 2,
+        "rms_norm_eps" => 1e-6, "tie_word_embeddings" => true
+      }
+      klass, args = MlxLm::Models.get_classes(config)
+      model = klass.new(args.from_dict(config)).eval
+      output = model.call(MLX::Core.array([[1, 2, 3]]))
+      MLX::Core.eval(output)
+      abort "Unexpected forward result" unless output.shape == [1, 3, 32]
       puts MlxLm::VERSION
     RUBY
     File.write(TEST_GEM_SCRIPT, smoke_script)
@@ -141,6 +153,11 @@ namespace :test do
       "RUBYGEMS_GEMDEPS" => nil,
     }
 
+    # Use the packaged LM code alongside its pinned runtime dependencies.
+    # Loading the source gemspec here would predefine the source version.
+    runtime_paths = spec.runtime_dependencies.flat_map do |dependency|
+      Gem.loaded_specs[dependency.name]&.full_require_paths || []
+    end
     run_smoke_test = proc do
       sh(
         gem_env,
@@ -150,8 +167,9 @@ namespace :test do
         "--ignore-dependencies",
         "--no-document"
       )
-
-      sh(gem_env, RbConfig.ruby, TEST_GEM_SCRIPT)
+      installed = File.join(TEST_GEM_HOME, "gems", "#{spec.name}-#{spec.version}", "lib")
+      smoke_env = gem_env.merge("RUBYLIB" => runtime_paths.join(File::PATH_SEPARATOR))
+      sh(smoke_env, RbConfig.ruby, TEST_GEM_SCRIPT, installed)
     end
 
     if defined?(Bundler) && Bundler.respond_to?(:with_unbundled_env)

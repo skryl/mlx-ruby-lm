@@ -2,84 +2,58 @@
 
 [![Tests](https://github.com/skryl/mlx-ruby-lm/actions/workflows/ci.yml/badge.svg)](https://github.com/skryl/mlx-ruby-lm/actions/workflows/ci.yml) [![Gem Version](https://badge.fury.io/rb/mlx-ruby-lm.svg)](https://rubygems.org/gems/mlx-ruby-lm)
 
-Ruby LLM inference toolkit built on the `mlx` gem.
+Load a language model from a local checkpoint, generate and stream text, fine-tune adapters and serve OpenAI-style requests in Ruby.
 
-## Index
+This development branch targets **MLX Ruby 0.33.0** and the released [MLX LM 0.32.2](https://github.com/ml-explore/mlx-lm/tree/v0.32.2) reference. Its registry covers all 126 architecture files in that release. A registry entry establishes how to resolve a configuration. See [model coverage](docs/models.md) for the numerical tests and limitations.
 
-- [Documentation Index](docs/index.md)
-- [Installation](docs/installation.md)
-- [CLI Usage](docs/cli.md)
-- [Ruby APIs](docs/ruby-apis.md)
-- [Models](docs/models.md)
+## Install the development branch
 
-For full reference pages and deep dives, start at [docs/index.md](docs/index.md).
-
-## Installation
-
-```bash
-gem install mlx-ruby-lm
-```
-
-Or add it to a project:
-
-```bash
-bundle add mlx-ruby-lm
-```
-
-See [docs/installation.md](docs/installation.md) for requirements and source installs.
-
-## CLI Usage
-
-Executable: `mlx_lm`
-
-Commands:
-
-- `mlx_lm generate`
-- `mlx_lm chat`
-- `mlx_lm server`
-
-Quick examples:
-
-```bash
-mlx_lm generate --model /path/to/model --prompt "Hello"
-mlx_lm chat --model /path/to/model --system-prompt "You are concise."
-mlx_lm server --model /path/to/model --host 127.0.0.1 --port 8080
-```
-
-See [docs/cli.md](docs/cli.md) for options, defaults, and current parser/behavior caveats.
-
-## High-Level Ruby API Usage
+Use Ruby 3.4 or newer. Add both Git sources to your Gemfile while these versions are under development, then run `bundle install`.
 
 ```ruby
-require "mlx"
+gem "mlx", git: "https://github.com/skryl/mlx-ruby.git",
+           branch: "update/mlx-0.33.0", submodules: true
+gem "mlx-ruby-lm", git: "https://github.com/skryl/mlx-ruby-lm.git",
+                   branch: "update/mlx-0.33.0"
+```
+
+The MLX extension builds native code. Read the [installation guide](docs/installation.md) for build prerequisites, GPU selection and the optional Python dependencies. Ruby loads local safetensors and `tokenizer.json` directly. A cached Hugging Face repository ID works offline. Use `download: true` to invoke the optional `hf` command.
+
+## Generate text
+
+```ruby
 require "mlx_lm"
 
-model, tokenizer = MlxLm::LoadUtils.load("/path/to/model")
-text = MlxLm::Generate.generate(model, tokenizer, "Hello", max_tokens: 64)
-puts text
-```
+model, tokenizer = MlxLm.load("/path/to/model")
+puts MlxLm.generate(model, tokenizer, "The morning train", max_tokens: 64)
 
-Streaming:
-
-```ruby
-MlxLm::Generate.stream_generate(model, tokenizer, "Hello", max_tokens: 64).each do |resp|
-  print resp.text
+messages = [{role: "user", content: "Explain the water cycle in two sentences."}]
+prompt = tokenizer.apply_chat_template(messages)
+MlxLm.stream_generate(model, tokenizer, prompt, max_tokens: 96).each do |part|
+  print part.text
 end
 puts
 ```
 
-See [docs/ruby-apis.md](docs/ruby-apis.md) for the full API inventory.
+For multiple inputs, `MlxLm.batch_generate(model, tokenizer, prompts)` returns strings in input order. Pass `return_stats: true` or `return_prompt_caches: true` for a structured response.
 
-## High-Level Model Usage
+## Use the command line
 
-`LoadUtils.load` expects a local model directory with files such as `config.json`,
-`tokenizer.json`, and `model*.safetensors`.
-
-To inspect supported model keys at runtime:
-
-```ruby
-require "mlx_lm"
-puts MlxLm::Models::REGISTRY.keys.sort
+```bash
+bundle exec mlx_lm generate --model /path/to/model --prompt "Hello" --max-tokens 64
+bundle exec mlx_lm chat --model /path/to/model --system-prompt "Keep replies brief."
+bundle exec mlx_lm server --model /path/to/model --host 127.0.0.1 --port 8080
+bundle exec mlx_lm convert --model /path/to/model --mlx-path ./packed --quantize --q-bits 4
 ```
 
-See [docs/models.md](docs/models.md) for full registry keys and remapping behavior.
+Run `bundle exec mlx_lm --help` to list the commands. The [CLI guide](docs/cli.md) also covers local fine-tuning, cached prompts, benchmarks and perplexity.
+
+## Documentation
+
+- [Installation and tests](docs/installation.md)
+- [Ruby API](docs/ruby-apis.md)
+- [Models](docs/models.md)
+- [Generation and sampling](docs/generation-sampling.md)
+- [Server](docs/server.md)
+- [All documentation](docs/index.md)
+- [Changes in 0.33.0](CHANGELOG.md)
