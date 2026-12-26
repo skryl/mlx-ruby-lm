@@ -161,7 +161,7 @@
 [ONNX] muse_glimmer: PASS — 338/338 nodes (100.0%) — missing: none
 [ONNX] muse_glimmer: PASS — 338/338 nodes, 52519 bytes
 [ONNX] muse_spark: PASS — 465/465 nodes (100.0%) — missing: none
-[ONNX] muse_spark: PASS — 465/465 nodes, 82598 bytes
+[ONNX] muse_spark: PASS — 465/465 nodes, 82811 bytes
 [ONNX] nanbeige: PASS — 522/522 nodes (100.0%) — missing: none
 [ONNX] nanbeige: PASS — 522/522 nodes, 66740 bytes
 [ONNX] nanochat: PASS — 288/288 nodes (100.0%) — missing: none
