@@ -133,6 +133,7 @@ module MlxLm
       class Model < MLX::NN::Module
         def initialize(args)
           super()
+          self.model_type = args.model_type
           @args = args
           self.model = StableLMModel.new(args)
           self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)

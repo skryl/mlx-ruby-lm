@@ -134,6 +134,7 @@ module MlxLm
       class Model < MLX::NN::Module
         def initialize(args)
           super()
+          self.model_type = args.model_type
           @args = args
           self.transformer = ExaoneModel.new(args)
           unless args.tie_word_embeddings

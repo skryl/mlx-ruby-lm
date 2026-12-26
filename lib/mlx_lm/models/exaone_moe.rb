@@ -2,6 +2,7 @@ require_relative "activations"
 require_relative "cache"
 require_relative "rope_utils"
 require_relative "switch_layers"
+require_relative "shared/dense_sharding"
 
 module MlxLm
   module Models
@@ -152,6 +153,8 @@ module MlxLm
       end
 
       class MoE < MLX::NN::Module
+        attr_accessor :sharding_group
+
         def initialize(args)
           super()
           @num_shared_experts = args.num_shared_experts
@@ -171,16 +174,18 @@ module MlxLm
 
         def call(x)
           mx = MLX::Core
+          x = MLX::NN.sum_gradients(@sharding_group).call(x) if @sharding_group
           inds, scores = gate.call(x)
           y = switch_mlp.call(x, inds)
           y = mx.sum(y * mx.expand_dims(scores, -1), -2).astype(y.dtype)
           y = y + shared_experts.call(x) if respond_to?(:shared_experts)
-          y
+          @sharding_group ? mx.all_sum(y, group: @sharding_group) : y
         end
       end
 
       class Attention < MLX::NN::Module
         attr_reader :is_sliding_window
+        attr_accessor :n_heads, :n_kv_heads
 
         def initialize(args, layer_idx)
           super()
@@ -289,8 +294,8 @@ module MlxLm
           global_cache = ga_idx.nil? ? layer_cache[0] : layer_cache[ga_idx]
           swa_cache = swa_idx.nil? ? layer_cache[0] : layer_cache[swa_idx]
 
-          global_mask = _create_attention_mask(h, global_cache)
-          swa_mask = _create_attention_mask(h, swa_cache, window_size: @window_size)
+          global_mask = Models.create_attention_mask(h, global_cache)
+          swa_mask = Models.create_attention_mask(h, swa_cache, window_size: @window_size)
 
           layers.each_with_index do |layer, idx|
             mask = layer.is_sliding_window ? swa_mask : global_mask
@@ -298,43 +303,6 @@ module MlxLm
           end
 
           norm.call(h)
-        end
-
-        private
-
-        def _create_attention_mask(h, cache = nil, window_size: nil)
-          n = h.shape[1]
-          if cache && cache.respond_to?(:make_mask)
-            return cache.make_mask(n, window_size: window_size)
-          end
-
-          if window_size
-            offset = 0
-            if cache
-              offset = cache.offset if cache.respond_to?(:offset)
-              if cache.instance_variable_defined?(:@max_size)
-                max_size = cache.instance_variable_get(:@max_size)
-                offset = [max_size - 1, offset].min if max_size && max_size > 0
-              end
-            end
-            return _create_causal_mask(n, offset: offset, window_size: window_size) if offset + n > window_size
-          end
-
-          return nil if n == 1
-
-          "causal"
-        end
-
-        def _create_causal_mask(n, offset: 0, window_size: nil)
-          mx = MLX::Core
-          rinds = mx.arange(0, offset + n, 1, mx.int32).reshape([1, offset + n])
-          linds = mx.arange(offset, offset + n, 1, mx.int32).reshape([n, 1])
-
-          mask = mx.greater_equal(linds, rinds)
-          if window_size
-            mask = mx.logical_and(mask, mx.less(linds, mx.add(rinds, window_size)))
-          end
-          mask
         end
       end
 
@@ -400,6 +368,22 @@ module MlxLm
 
         def cast_predicate
           lambda { |key| !key.include?("e_score_correction_bias") }
+        end
+
+        def shard(group = nil)
+          group ||= MLX::Core::Distributed.init
+          layers.each do |layer|
+            Shared.shard_attention(layer.self_attn, group)
+            mlp = layer.mlp
+            if mlp.is_a?(MLP)
+              Shared.shard_mlp(mlp, group)
+            else
+              mlp.sharding_group = group
+              Shared.shard_mlp(mlp.switch_mlp, group, in_place: true)
+              Shared.shard_mlp(mlp.shared_experts, group, in_place: true) if mlp[:shared_experts]
+            end
+          end
+          self
         end
 
         def make_cache

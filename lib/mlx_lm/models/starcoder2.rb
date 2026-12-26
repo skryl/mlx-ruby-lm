@@ -126,6 +126,7 @@ module MlxLm
       class Model < MLX::NN::Module
         def initialize(args)
           super()
+          self.model_type = args.model_type
           @args = args
           self.model = Starcoder2Model.new(args)
           unless args.tie_word_embeddings

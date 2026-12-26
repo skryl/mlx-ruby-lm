@@ -172,6 +172,7 @@ module MlxLm
       class Model < MLX::NN::Module
         def initialize(args)
           super()
+          self.model_type = args.model_type
           @args = args
           @final_logit_softcapping = args.final_logit_softcapping
           self.model = Gemma2Model.new(args)

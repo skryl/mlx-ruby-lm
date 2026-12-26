@@ -137,6 +137,7 @@ module MlxLm
       class Model < MLX::NN::Module
         def initialize(args)
           super()
+          @args = args
           self.model_type = args.model_type
           self.model = PlamoModel.new(args)
           self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)
