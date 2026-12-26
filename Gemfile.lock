@@ -1,7 +1,7 @@
 GIT
   remote: https://github.com/skryl/mlx-ruby.git
-  revision: 71e6725dafd2dc649a3dee9ca54cd628f7376ddc
-  ref: 71e6725dafd2dc649a3dee9ca54cd628f7376ddc
+  revision: 1eb67154ea3bc3f8152def4ae119eb178e54d69e
+  ref: 1eb67154ea3bc3f8152def4ae119eb178e54d69e
   submodules: true
   specs:
     mlx (0.33.0)
@@ -21,12 +21,19 @@ GEM
     minitest (5.27.0)
     ostruct (0.6.3)
     rake (13.3.1)
+    rake-compiler-dock (1.12.0)
+    rb_sys (0.9.130)
+      rake-compiler-dock (= 1.12.0)
+    safetensors (0.2.2)
+      rb_sys
     safetensors (0.2.2-aarch64-linux)
     safetensors (0.2.2-aarch64-linux-musl)
     safetensors (0.2.2-arm64-darwin)
     safetensors (0.2.2-x86_64-darwin)
     safetensors (0.2.2-x86_64-linux)
     safetensors (0.2.2-x86_64-linux-musl)
+    tokenizers (0.6.3)
+      rb_sys
     tokenizers (0.6.3-aarch64-linux)
     tokenizers (0.6.3-aarch64-linux-musl)
     tokenizers (0.6.3-arm64-darwin)
@@ -39,6 +46,7 @@ PLATFORMS
   aarch64-linux
   aarch64-linux-musl
   arm64-darwin
+  ruby
   x86_64-darwin
   x86_64-linux
   x86_64-linux-musl
@@ -57,12 +65,16 @@ CHECKSUMS
   mlx-ruby-lm (0.33.0)
   ostruct (0.6.3) sha256=95a2ed4a4bd1d190784e666b47b2d3f078e4a9efda2fccf18f84ddc6538ed912
   rake (13.3.1) sha256=8c9e89d09f66a26a01264e7e3480ec0607f0c497a861ef16063604b1b08eb19c
+  rake-compiler-dock (1.12.0) sha256=f13205c2738f3d2053afcd03491a9e4541b22a59a0bfc53fc8bc883bd8188023
+  rb_sys (0.9.130) sha256=7d486d99c1da02635515deaf9860fc5aea90bb4ab2589b2deec7fdc7d3548615
+  safetensors (0.2.2) sha256=569701c430c81e429f72b0375f86b509fe763a0f921686a6af9ccba41bd1f0bd
   safetensors (0.2.2-aarch64-linux) sha256=5b50146d50a76fe0395b7aef4d13a1da8fcad44e9cf0f5aead935d5d17fb04dd
   safetensors (0.2.2-aarch64-linux-musl) sha256=d6dea4e4f5ca11cff8ba4c017382838df5d33d78f79fabd9a5e5e482aa6afd57
   safetensors (0.2.2-arm64-darwin) sha256=19d77df47154038974f76a4e1bac2d778ea04ca2c49abcd5b9f9c0f1a899d10b
   safetensors (0.2.2-x86_64-darwin) sha256=a1dc2b415f6ef35c8887b15a6f72c673f3b008455c33aa399154c0eabf5adbcd
   safetensors (0.2.2-x86_64-linux) sha256=f447d3d3110a7592b521a23f58b0251283659b27f3700ab627ac6ba517fa04ff
   safetensors (0.2.2-x86_64-linux-musl) sha256=0d52871f2b672485cda73bc94807bb6bd74409a33414fdc341950ceb88f76049
+  tokenizers (0.6.3) sha256=cb76b8e86893695f6cfe661861cb24680755bf1fb42dca1ddd3cdfef9f657994
   tokenizers (0.6.3-aarch64-linux) sha256=9d54a23f2e2246cc942d183af4549e3972b937d9b01f7a387cb146bf698eee84
   tokenizers (0.6.3-aarch64-linux-musl) sha256=c178d8556769256857d77fb396f8ab004b29d058f59c620a2cfc56b01b501e27
   tokenizers (0.6.3-arm64-darwin) sha256=29a6a5582dce106d846a906ee9e4254c12db45a3855c3ff6881d4be8be03e6b6

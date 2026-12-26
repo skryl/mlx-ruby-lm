@@ -8,6 +8,17 @@ Use Ruby 3.4 or newer, Bundler, Git, CMake 3.25 or newer, a C++ compiler and the
 
 The runtime gems are `mlx ~> 0.33.0`, `tokenizers ~> 0.6` and `webrick ~> 1.9`. MLX loads tensors directly. The separate `safetensors` gem is a development dependency for interoperability tests.
 
+### Native gems on Ruby 4.1
+
+The locked versions of `tokenizers` and `safetensors` provide prebuilt extensions through Ruby 4.0. On Ruby 4.1, install stable Rust with Cargo and the libclang development files before running Bundler. Ubuntu provides `libclang-dev`, and macOS includes libclang in the Xcode toolchain.
+
+```bash
+export BUNDLE_FORCE_RUBY_PLATFORM=true
+export RB_SYS_STABLE_API_COMPILED_FALLBACK=1
+```
+
+These settings select the source gems and let `rb-sys` compile its Ruby API bindings against the installed headers. Keep the second setting for a direct `gem install` as well.
+
 ## Install from RubyGems
 
 Once this version is published, add it to your project or install it with `gem install mlx-ruby-lm -v 0.33.0`. The gemspec resolves the compatible MLX runtime automatically.

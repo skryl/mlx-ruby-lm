@@ -52,6 +52,14 @@ jobs:
       - name: Install build dependencies
         run: python -m pip install 'cmake>=3.25,<4' ninja
 
+      - name: Prepare Rust extensions for Ruby 4.1
+        if: matrix.ruby == '4.1'
+        run: |
+          rustup default stable
+          echo 'BUNDLE_FORCE_RUBY_PLATFORM=true' >> "$GITHUB_ENV"
+          echo 'RB_SYS_STABLE_API_COMPILED_FALLBACK=1' >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> "$GITHUB_ENV"
+
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: ${{ matrix.ruby }}
