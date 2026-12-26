@@ -7,7 +7,7 @@ class KimiLinearLongcatFlashModelsTest < Minitest::Test
     @mx = MLX::Core
   end
 
-  def test_kimi_linear_wrapper_from_dict_forward_shape_and_sanitize_mapping_and_stacking
+  def test_kimi_linear_from_dict_forward_shape_and_sanitize_mapping_and_stacking
     args = MlxLm::Models::KimiLinear::ModelArgs.from_dict({
       "model_type" => "kimi_linear",
       "vocab_size" => 73,
@@ -16,6 +16,9 @@ class KimiLinearLongcatFlashModelsTest < Minitest::Test
       "moe_intermediate_size" => 24,
       "num_layers" => 2,
       "num_heads" => 4,
+      "linear_attn_config" => {"num_heads" => 4, "head_dim" => 8, "kda_layers" => [1]},
+      "kv_lora_rank" => 8,
+      "qk_rope_head_dim" => 4,
       "num_kv_heads" => 2,
       "num_local_experts" => 2,
       "n_shared_experts" => 1,
@@ -50,7 +53,7 @@ class KimiLinearLongcatFlashModelsTest < Minitest::Test
     @mx.eval(output)
     assert_equal [1, 3, 73], output.shape
     assert_equal 2, model.layers.length
-    assert_nil model.make_cache
+    assert_equal [MlxLm::ArraysCache, MlxLm::KVCache], model.make_cache.map(&:class)
 
     gate_weight = @mx.array([[1.0, 2.0], [3.0, 4.0]], dtype: @mx.float32)
     weights = {
@@ -63,31 +66,30 @@ class KimiLinearLongcatFlashModelsTest < Minitest::Test
 
     sanitized = model.sanitize(weights)
     stacked = sanitized["model.layers.0.mlp.switch_mlp.gate_proj.weight"]
-    remapped_gate = sanitized["model.layers.0.mlp.gate.gate_proj.weight"]
-    remapped_bias = sanitized["model.layers.0.mlp.gate.gate_proj.bias"]
-    remapped_embed = sanitized["model.word_embeddings.weight"]
-    @mx.eval(stacked, remapped_gate, remapped_bias, remapped_embed)
+    remapped_gate = sanitized["model.layers.0.mlp.gate.weight"]
+    remapped_bias = sanitized["model.layers.0.mlp.e_score_correction_bias"]
+    embed_tokens = sanitized["model.embed_tokens.weight"]
+    @mx.eval(stacked, remapped_gate, remapped_bias, embed_tokens)
 
     refute sanitized.key?("model.layers.0.mlp.experts.0.gate_proj.weight")
     refute sanitized.key?("model.layers.0.mlp.experts.1.gate_proj.weight")
     refute sanitized.key?("model.layers.0.mlp.router.weight")
     refute sanitized.key?("model.layers.0.mlp.router.bias")
-    refute sanitized.key?("model.embed_tokens.weight")
     assert sanitized.key?("model.layers.0.mlp.switch_mlp.gate_proj.weight")
-    assert sanitized.key?("model.layers.0.mlp.gate.gate_proj.weight")
-    assert sanitized.key?("model.layers.0.mlp.gate.gate_proj.bias")
-    assert sanitized.key?("model.word_embeddings.weight")
+    assert sanitized.key?("model.layers.0.mlp.gate.weight")
+    assert sanitized.key?("model.layers.0.mlp.e_score_correction_bias")
+    assert sanitized.key?("model.embed_tokens.weight")
     assert_equal [2, 2, 2], stacked.shape
     assert_equal gate_weight.to_a, remapped_gate.to_a
   end
 end
 
-class KimiLinearLongcatFlashModelsLongcatFlashWrapperFromDictForwardShapeAndSanitizeMappingAndStackingTest < Minitest::Test
+class KimiLinearLongcatFlashModelsLongcatFlashTest < Minitest::Test
   def setup
     @mx = MLX::Core
   end
 
-  def test_longcat_flash_wrapper_from_dict_forward_shape_and_sanitize_mapping_and_stacking
+  def test_longcat_flash_from_dict_forward_shape_and_sanitize_mapping_and_stacking
     args = MlxLm::Models::LongcatFlash::ModelArgs.from_dict({
       "model_type" => "longcat_flash",
       "vocab_size" => 71,
@@ -134,28 +136,28 @@ class KimiLinearLongcatFlashModelsLongcatFlashWrapperFromDictForwardShapeAndSani
     @mx.eval(output)
     assert_equal [1, 3, 71], output.shape
     assert_equal 2, model.layers.length
-    assert_nil model.make_cache
+    assert_equal [MlxLm::CacheList, MlxLm::CacheList], model.make_cache.map(&:class)
 
     embed_q_weight = @mx.array([[1.0, 2.0], [3.0, 4.0]], dtype: @mx.float32)
     weights = {
-      "model.layers.0.attention.embed_q.weight" => embed_q_weight,
+      "model.layers.0.self_attn.1.embed_q.weight" => embed_q_weight,
       "model.layers.0.mlp.experts.0.up_proj.weight" => @mx.array([[1.0, 2.0], [3.0, 4.0]], dtype: @mx.float32),
       "model.layers.0.mlp.experts.1.up_proj.weight" => @mx.array([[5.0, 6.0], [7.0, 8.0]], dtype: @mx.float32),
-      "model.layers.2.mlp.up_proj.weight" => @mx.zeros([2, 2]).astype(@mx.float32),
+      "model.mtp.layers.2.mlp.up_proj.weight" => @mx.zeros([2, 2]).astype(@mx.float32),
     }
 
     sanitized = model.sanitize(weights)
-    mapped_q_proj = sanitized["model.layers.0.self_attn.q_proj.weight"]
+    latent_projection = sanitized["model.layers.0.self_attn.1.embed_q.weight"]
     stacked = sanitized["model.layers.0.mlp.switch_mlp.up_proj.weight"]
-    @mx.eval(mapped_q_proj, stacked)
+    @mx.eval(latent_projection, stacked)
 
-    refute sanitized.key?("model.layers.0.attention.embed_q.weight")
+    refute sanitized.key?("model.layers.0.self_attn.q_proj.weight")
     refute sanitized.key?("model.layers.0.mlp.experts.0.up_proj.weight")
     refute sanitized.key?("model.layers.0.mlp.experts.1.up_proj.weight")
-    refute sanitized.key?("model.layers.2.mlp.up_proj.weight")
-    assert sanitized.key?("model.layers.0.self_attn.q_proj.weight")
+    refute sanitized.key?("model.mtp.layers.2.mlp.up_proj.weight")
+    assert sanitized.key?("model.layers.0.self_attn.1.embed_q.weight")
     assert sanitized.key?("model.layers.0.mlp.switch_mlp.up_proj.weight")
-    assert_equal embed_q_weight.to_a, mapped_q_proj.to_a
+    assert_equal embed_q_weight.to_a, latent_projection.to_a
     assert_equal [2, 2, 2], stacked.shape
   end
 end

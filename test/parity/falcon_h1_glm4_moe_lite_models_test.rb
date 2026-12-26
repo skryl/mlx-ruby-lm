@@ -67,7 +67,7 @@ class FalconH1Glm4MoeLiteModelsGlm4MoeLiteTest < Minitest::Test
     @mx = MLX::Core
   end
 
-  def test_glm4_moe_lite_wrapper_construct_forward_shape_and_sanitize_mapping_and_stacking
+  def test_glm4_moe_lite_construct_forward_shape_and_sanitize_latent_weights_and_experts
     args = MlxLm::Models::Glm4MoeLite::ModelArgs.from_dict({
       "model_type" => "glm4_moe_lite",
       "vocab_size" => 101,
@@ -122,19 +122,19 @@ class FalconH1Glm4MoeLiteModelsGlm4MoeLiteTest < Minitest::Test
 
     sanitized = model.sanitize(weights)
     stacked = sanitized["model.layers.0.mlp.switch_mlp.up_proj.weight"]
-    mapped_q_proj = sanitized["model.layers.0.self_attn.q_proj.weight"]
+    latent_projection = sanitized["model.layers.0.self_attn.embed_q.weight"]
     pass_through_q_proj = sanitized["model.layers.1.self_attn.q_proj.weight"]
-    @mx.eval(stacked, mapped_q_proj, pass_through_q_proj)
+    @mx.eval(stacked, latent_projection, pass_through_q_proj)
 
-    refute sanitized.key?("model.layers.0.self_attn.embed_q.weight")
+    assert sanitized.key?("model.layers.0.self_attn.embed_q.weight")
     refute sanitized.key?("model.layers.0.mlp.experts.0.up_proj.weight")
     refute sanitized.key?("model.layers.0.mlp.experts.1.up_proj.weight")
     refute sanitized.key?("model.layers.2.mlp.up_proj.weight")
-    assert sanitized.key?("model.layers.0.self_attn.q_proj.weight")
+    refute sanitized.key?("model.layers.0.self_attn.q_proj.weight")
     assert sanitized.key?("model.layers.0.mlp.switch_mlp.up_proj.weight")
     assert sanitized.key?("model.layers.1.self_attn.q_proj.weight")
     assert_equal [2, 2, 2], stacked.shape
-    assert_equal embed_q_weight.to_a, mapped_q_proj.to_a
+    assert_equal embed_q_weight.to_a, latent_projection.to_a
   end
 end
 

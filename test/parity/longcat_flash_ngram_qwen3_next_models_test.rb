@@ -7,7 +7,7 @@ class LongcatFlashNgramQwen3NextModelsTest < Minitest::Test
     @mx = MLX::Core
   end
 
-  def test_longcat_flash_ngram_wrapper_from_dict_forward_shape_and_sanitize_mapping
+  def test_longcat_flash_ngram_from_dict_forward_shape_and_sanitize_mapping
     args = MlxLm::Models::LongcatFlashNgram::ModelArgs.from_dict({
       "model_type" => "longcat_flash_ngram",
       "vocab_size" => 67,
@@ -48,35 +48,37 @@ class LongcatFlashNgramQwen3NextModelsTest < Minitest::Test
     @mx.eval(output)
     assert_equal [1, 3, 67], output.shape
     assert_equal 2, model.layers.length
-    assert_nil model.make_cache
+    cache = model.make_cache
+    assert_equal 3, cache.length
+    assert_instance_of MlxLm::ArraysCache, cache.first
+    assert_instance_of MlxLm::CacheList, cache.last
 
     embed_q_weight = @mx.array([[1.0, 2.0], [3.0, 4.0]], dtype: @mx.float32)
     weights = {
-      "model.ngram_embeddings.word_embeddings.weight" => @mx.zeros([67, 32]).astype(@mx.float32),
-      "model.layers.0.attention.embed_q.weight" => embed_q_weight,
+      "model.embed_tokens.weight" => @mx.zeros([67, 32]).astype(@mx.float32),
+      "model.layers.0.self_attn.1.embed_q.weight" => embed_q_weight,
       "model.layers.0.mlp.experts.0.up_proj.weight" => @mx.array([[1.0, 2.0], [3.0, 4.0]], dtype: @mx.float32),
       "model.layers.0.mlp.experts.1.up_proj.weight" => @mx.array([[5.0, 6.0], [7.0, 8.0]], dtype: @mx.float32),
-      "model.layers.0.mlp.experts.2.up_proj.weight" => @mx.array([[9.0, 10.0], [11.0, 12.0]], dtype: @mx.float32),
-      "model.layers.2.mlp.up_proj.weight" => @mx.zeros([2, 2]).astype(@mx.float32),
+      "model.mtp.layers.2.mlp.up_proj.weight" => @mx.zeros([2, 2]).astype(@mx.float32),
     }
 
     sanitized = model.sanitize(weights)
-    mapped_q_proj = sanitized["model.layers.0.self_attn.q_proj.weight"]
+    latent_projection = sanitized["model.layers.0.self_attn.1.embed_q.weight"]
     stacked = sanitized["model.layers.0.mlp.switch_mlp.up_proj.weight"]
     mapped_ngram_embed = sanitized["model.ngram_embeddings.word_embeddings.weight"]
-    @mx.eval(mapped_q_proj, stacked, mapped_ngram_embed)
+    @mx.eval(latent_projection, stacked, mapped_ngram_embed)
 
-    refute sanitized.key?("model.layers.0.attention.embed_q.weight")
+    refute sanitized.key?("model.layers.0.self_attn.q_proj.weight")
     refute sanitized.key?("model.layers.0.mlp.experts.0.up_proj.weight")
     refute sanitized.key?("model.layers.0.mlp.experts.1.up_proj.weight")
-    refute sanitized.key?("model.layers.0.mlp.experts.2.up_proj.weight")
-    refute sanitized.key?("model.layers.2.mlp.up_proj.weight")
+    refute sanitized.key?("model.mtp.layers.2.mlp.up_proj.weight")
     refute sanitized.key?("model.embed_tokens.weight")
-    assert sanitized.key?("model.layers.0.self_attn.q_proj.weight")
+    assert sanitized.key?("model.layers.0.self_attn.1.embed_q.weight")
     assert sanitized.key?("model.layers.0.mlp.switch_mlp.up_proj.weight")
     assert sanitized.key?("model.ngram_embeddings.word_embeddings.weight")
-    assert_equal embed_q_weight.to_a, mapped_q_proj.to_a
-    assert_equal [3, 2, 2], stacked.shape
+    assert_equal embed_q_weight.to_a, latent_projection.to_a
+    assert_equal [2, 2, 2], stacked.shape
+    assert_equal [3, 32], model.layers.first.mlp.router.classifier.weight.shape
   end
 end
 

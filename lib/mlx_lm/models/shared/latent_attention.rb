@@ -12,7 +12,8 @@ module MlxLm
       class LatentAttention < MLX::NN::Module
         attr_reader :num_heads, :q_lora_rank
 
-        def initialize(args, eps:, bias: false, output: :o_proj, scaling: nil, traditional: nil)
+        def initialize(args, eps:, bias: false, output: :o_proj, scaling: nil, traditional: nil,
+                       scale_query: false, scale_latent: false)
           super()
           @num_heads = args.num_attention_heads
           @q_lora_rank = args.q_lora_rank
@@ -23,6 +24,8 @@ module MlxLm
           @scale = Models.apply_yarn_mscale(@head_dim**-0.5, scaling)
           @output_name = output
           dim = args.hidden_size
+          @query_scale = Math.sqrt(dim.to_f / @q_lora_rank) if scale_query && @q_lora_rank
+          @latent_scale = Math.sqrt(dim.to_f / @kv_rank) if scale_latent
           if @q_lora_rank
             self.q_a_proj = MLX::NN::Linear.new(dim, @q_lora_rank, bias: bias)
             self.q_a_layernorm = MLX::NN::RMSNorm.new(@q_lora_rank, eps: eps)
@@ -49,9 +52,11 @@ module MlxLm
           qr = q_a_layernorm.call(q_a_proj.call(x)) if @q_lora_rank
           query = qr ? q_b_proj.call(qr) : q_proj.call(x)
           query = query.reshape(b, length, @num_heads, @head_dim).swapaxes(1, 2)
+          query = query * @query_scale if @query_scale
           q, q_pe = mx.split(query, [@nope_dim], -1)
           compressed, k_pe = mx.split(kv_a_proj_with_mqa.call(x), [@kv_rank], -1)
           latent = mx.expand_dims(kv_a_layernorm.call(compressed), 1)
+          latent = latent * @latent_scale if @latent_scale
           k_pe = mx.expand_dims(k_pe, 1)
           if self[:rope]
             offset = cache&.offset || 0

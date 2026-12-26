@@ -1,4 +1,6 @@
-require_relative "glm4_moe"
+# frozen_string_literal: true
+
+require_relative "deepseek_v3"
 
 module MlxLm
   module Models
@@ -45,83 +47,53 @@ module MlxLm
         end
       end
 
-      class Model < MLX::NN::Module
+      class Glm4MoeLiteAttention < Shared::LatentAttention
         def initialize(args)
-          super()
-          @args = args
-          self.model_type = args.model_type
-          self.language_model = Glm4Moe::Model.new(
-            Glm4Moe::ModelArgs.from_dict(_to_glm4_moe_config(args))
-          )
+          super(args, eps: args.rms_norm_eps, bias: args.attention_bias, scaling: args.rope_scaling, traditional: true)
         end
+      end
 
-        def call(inputs, cache: nil)
-          language_model.call(inputs, cache: cache)
+      Glm4MoeLiteMLP = DeepseekV3::DeepseekV3MLP
+
+      def self.group_expert_select(*args)
+        DeepseekV3.group_expert_select(*args, epsilon: 1e-20)
+      end
+
+      class MoEGate < DeepseekV3::MoEGate
+        def initialize(args)
+          super(args, epsilon: 1e-20)
+        end
+      end
+
+      class Glm4MoeLiteMoE < DeepseekV2::DeepseekV2MoE
+        def initialize(args)
+          super(args, gate: MoEGate.new(args))
+        end
+      end
+
+      class Glm4MoeLiteDecoderLayer < DeepseekV2::DeepseekV2DecoderLayer
+        def initialize(args, layer_idx)
+          super(args, layer_idx, attention: Glm4MoeLiteAttention, moe: Glm4MoeLiteMoE)
+        end
+      end
+
+      class Glm4MoeLiteModel < DeepseekV3::DeepseekV3Model
+        def initialize(args)
+          super(args, layer_class: Glm4MoeLiteDecoderLayer)
+        end
+      end
+
+      class Model < DeepseekV3::Model
+        def initialize(args)
+          super(args, decoder: Glm4MoeLiteModel)
         end
 
         def sanitize(weights)
-          remapped = {}
-          weights.each do |key, value|
-            remapped[_remap_weight_key(key)] = value
+          filtered = weights.reject do |key, _|
+            match = key.match(/\Amodel\.layers\.(\d+)\./)
+            match && match[1].to_i >= args.num_hidden_layers
           end
-          language_model.sanitize(remapped)
-        end
-
-        def layers
-          language_model.layers
-        end
-
-        def make_cache
-          return language_model.make_cache if language_model.respond_to?(:make_cache)
-
-          nil
-        end
-
-        private
-
-        def _to_glm4_moe_config(args)
-          inferred_head_dim = args.qk_nope_head_dim.to_i + args.qk_rope_head_dim.to_i
-          inferred_head_dim = args.hidden_size / args.num_attention_heads if inferred_head_dim <= 0
-
-          {
-            "model_type" => args.model_type,
-            "vocab_size" => args.vocab_size,
-            "hidden_size" => args.hidden_size,
-            "intermediate_size" => args.intermediate_size,
-            "max_position_embeddings" => args.max_position_embeddings,
-            "moe_intermediate_size" => args.moe_intermediate_size,
-            "norm_topk_prob" => args.norm_topk_prob,
-            "num_attention_heads" => args.num_attention_heads,
-            "n_group" => args.n_group,
-            "head_dim" => inferred_head_dim,
-            "topk_group" => args.topk_group,
-            "n_shared_experts" => args.n_shared_experts,
-            "n_routed_experts" => args.n_routed_experts,
-            "routed_scaling_factor" => args.routed_scaling_factor,
-            "num_experts_per_tok" => args.num_experts_per_tok,
-            "first_k_dense_replace" => args.first_k_dense_replace,
-            "num_hidden_layers" => args.num_hidden_layers,
-            "num_key_value_heads" => args.num_key_value_heads,
-            "rms_norm_eps" => args.rms_norm_eps,
-            "rope_theta" => args.rope_theta,
-            "rope_scaling" => args.rope_scaling,
-            "use_qk_norm" => false,
-            "tie_word_embeddings" => args.tie_word_embeddings,
-            "attention_bias" => args.attention_bias,
-            "partial_rotary_factor" => args.partial_rotary_factor,
-            "scoring_func" => args.scoring_func,
-            "topk_method" => args.topk_method,
-          }
-        end
-
-        def _remap_weight_key(key)
-          mapped = key.dup
-          mapped = mapped.gsub(".self_attn.embed_q.", ".self_attn.q_proj.")
-          mapped = mapped.gsub(".self_attn.unembed_out.", ".self_attn.v_proj.")
-          mapped = mapped.gsub(".self_attn.kv_a_proj_with_mqa.", ".self_attn.k_proj.")
-          mapped = mapped.gsub(".self_attn.q_a_proj.", ".self_attn.q_proj.")
-          mapped = mapped.gsub(".self_attn.q_b_proj.", ".self_attn.q_proj.")
-          mapped
+          super(filtered)
         end
       end
 

@@ -1,149 +1,239 @@
-require_relative "glm4_moe_lite"
+# frozen_string_literal: true
+
+require_relative "shared/decoder"
+require_relative "shared/distributed"
+require_relative "shared/experts"
+require_relative "shared/latent_attention"
 
 module MlxLm
   module Models
     module LongcatFlash
-      class ModelArgs < Glm4MoeLite::ModelArgs
+      class ModelArgs < BaseModelArgs
         field :model_type, default: "longcat_flash"
-        field :hidden_dim, default: nil
-        field :ffn_hidden_size, default: nil
-        field :num_layers, default: nil
-        field :num_heads, default: nil
-        field :num_kv_heads, default: nil
-        field :num_experts, default: nil
-        field :num_local_experts, default: nil
-        field :num_shared_experts, default: nil
-        field :top_k, default: nil
-        field :score_function, default: nil
+        field :attention_method
+        field :zero_expert_type
+        field :hidden_size
+        field :ffn_hidden_size
+        field :moe_topk
+        field :expert_ffn_hidden_size
+        field :n_routed_experts
+        field :zero_expert_num
+        field :num_layers
+        field :vocab_size
+        field :max_position_embeddings
+        field :num_attention_heads
+        field :kv_lora_rank
+        field :q_lora_rank
+        field :qk_rope_head_dim
+        field :qk_nope_head_dim
+        field :v_head_dim
+        field :routed_scaling_factor
+        field :rms_norm_eps
+        field :rope_theta
+        field :mla_scale_q_lora
+        field :mla_scale_kv_lora
+        field :attention_bias
+        field :norm_topk_prob, default: false
+        field :router_bias, default: false
+        field :rope_scaling, default: nil
+
+        ALIASES = {
+          "hidden_dim" => "hidden_size", "intermediate_size" => "ffn_hidden_size",
+          "num_hidden_layers" => "num_layers", "num_heads" => "num_attention_heads",
+          "num_local_experts" => "n_routed_experts", "num_experts" => "n_routed_experts",
+          "moe_intermediate_size" => "expert_ffn_hidden_size", "top_k" => "moe_topk",
+          "num_experts_per_tok" => "moe_topk",
+        }.freeze
 
         def self.from_dict(params)
-          normalized = params.each_with_object({}) do |(key, value), out|
-            out[key.to_s] = value
+          normalized = params.transform_keys(&:to_s)
+          ALIASES.each do |source, target|
+            normalized[target] ||= normalized[source] if normalized.key?(source)
           end
-
-          {
-            "hidden_dim" => "hidden_size",
-            "ffn_hidden_size" => "intermediate_size",
-            "num_layers" => "num_hidden_layers",
-            "num_heads" => "num_attention_heads",
-            "num_kv_heads" => "num_key_value_heads",
-            "num_local_experts" => "n_routed_experts",
-            "num_experts" => "n_routed_experts",
-            "num_shared_experts" => "n_shared_experts",
-            "top_k" => "num_experts_per_tok",
-            "score_function" => "scoring_func",
-          }.each do |source_key, target_key|
-            next unless normalized.key?(source_key)
-
-            normalized[target_key] = normalized[source_key] unless normalized.key?(target_key)
-          end
-
-          normalized["model_type"] ||= "longcat_flash"
           super(normalized)
         end
 
         def initialize(**kwargs)
           super
-          @hidden_size = @hidden_dim if kwargs.key?(:hidden_dim) && !kwargs.key?(:hidden_size) && !@hidden_dim.nil?
-          @intermediate_size = @ffn_hidden_size if kwargs.key?(:ffn_hidden_size) && !kwargs.key?(:intermediate_size) && !@ffn_hidden_size.nil?
-          @num_hidden_layers = @num_layers if kwargs.key?(:num_layers) && !kwargs.key?(:num_hidden_layers) && !@num_layers.nil?
-          @num_attention_heads = @num_heads if kwargs.key?(:num_heads) && !kwargs.key?(:num_attention_heads) && !@num_heads.nil?
-          @num_key_value_heads = @num_kv_heads if kwargs.key?(:num_kv_heads) && !kwargs.key?(:num_key_value_heads) && !@num_kv_heads.nil?
-          @n_routed_experts = @num_local_experts if kwargs.key?(:num_local_experts) && !kwargs.key?(:n_routed_experts) && !@num_local_experts.nil?
-          @n_routed_experts = @num_experts if kwargs.key?(:num_experts) && !kwargs.key?(:n_routed_experts) && !kwargs.key?(:num_local_experts) && !@num_experts.nil?
-          @n_shared_experts = @num_shared_experts if kwargs.key?(:num_shared_experts) && !kwargs.key?(:n_shared_experts) && !@num_shared_experts.nil?
-          @num_experts_per_tok = @top_k if kwargs.key?(:top_k) && !kwargs.key?(:num_experts_per_tok) && !@top_k.nil?
-          @scoring_func = @score_function if kwargs.key?(:score_function) && !kwargs.key?(:scoring_func) && !@score_function.nil?
-          @num_key_value_heads ||= @num_attention_heads
+          @zero_expert_type ||= "identity"
+          @zero_expert_num ||= 0
+          @routed_scaling_factor ||= 1.0
+          @moe_topk ||= 1
+          @expert_ffn_hidden_size ||= @ffn_hidden_size
+          @rms_norm_eps ||= 1e-5
+          @rope_theta ||= 10_000.0
+          @max_position_embeddings ||= 2048
         end
 
-        def to_glm4_moe_lite_dict
-          {
-            "model_type" => @model_type,
-            "vocab_size" => @vocab_size,
-            "hidden_size" => @hidden_size,
-            "intermediate_size" => @intermediate_size,
-            "moe_intermediate_size" => @moe_intermediate_size,
-            "num_hidden_layers" => @num_hidden_layers,
-            "num_attention_heads" => @num_attention_heads,
-            "num_key_value_heads" => @num_key_value_heads,
-            "n_shared_experts" => @n_shared_experts,
-            "n_routed_experts" => @n_routed_experts,
-            "routed_scaling_factor" => @routed_scaling_factor,
-            "kv_lora_rank" => @kv_lora_rank,
-            "q_lora_rank" => @q_lora_rank,
-            "qk_rope_head_dim" => @qk_rope_head_dim,
-            "qk_nope_head_dim" => @qk_nope_head_dim,
-            "v_head_dim" => @v_head_dim,
-            "topk_method" => @topk_method,
-            "scoring_func" => @scoring_func,
-            "norm_topk_prob" => @norm_topk_prob,
-            "n_group" => @n_group,
-            "topk_group" => @topk_group,
-            "num_experts_per_tok" => @num_experts_per_tok,
-            "moe_layer_freq" => @moe_layer_freq,
-            "first_k_dense_replace" => @first_k_dense_replace,
-            "max_position_embeddings" => @max_position_embeddings,
-            "rms_norm_eps" => @rms_norm_eps,
-            "rope_theta" => @rope_theta,
-            "rope_scaling" => @rope_scaling,
-            "attention_bias" => @attention_bias,
-            "attention_dropout" => @attention_dropout,
-            "partial_rotary_factor" => @partial_rotary_factor,
-            "tie_word_embeddings" => @tie_word_embeddings,
-            "num_nextn_predict_layers" => @num_nextn_predict_layers,
-            "quantization" => @quantization,
-          }
+        alias num_hidden_layers num_layers
+        alias num_experts_per_tok moe_topk
+        alias moe_intermediate_size expert_ffn_hidden_size
+        alias intermediate_size ffn_hidden_size
+      end
+
+      class LongcatFlashMLA < Shared::LatentAttention
+        def initialize(args)
+          super(args, eps: 1e-5, bias: args.attention_bias, scaling: args.rope_scaling, traditional: true,
+                scale_query: args.mla_scale_q_lora, scale_latent: args.mla_scale_kv_lora)
+        end
+      end
+
+      class LongcatFlashMLP < Shared::GatedMLP
+        def initialize(args, is_expert = false)
+          super(args.hidden_size, is_expert ? args.expert_ffn_hidden_size : args.ffn_hidden_size)
+        end
+      end
+
+      class LongcatFlashTopkRouter < MLX::NN::Module
+        def initialize(args)
+          super()
+          @top_k = args.moe_topk
+          @norm_topk_prob = args.norm_topk_prob
+          @scaling_factor = args.routed_scaling_factor
+          dim = args.n_routed_experts + args.zero_expert_num
+          self.classifier = MLX::NN::Linear.new(args.hidden_size, dim, bias: args.router_bias)
+          self.e_score_correction_bias = MLX::Core.zeros([dim])
+        end
+
+        def call(x)
+          mx = MLX::Core
+          scores = mx.softmax(classifier.call(x), -1)
+          corrected = scores + e_score_correction_bias
+          indices = mx.stop_gradient(mx.argpartition(corrected, -@top_k, -1)[:ellipsis, -@top_k..])
+          weights = mx.take_along_axis(scores, indices, -1)
+          weights = weights / (weights.sum(axis: -1, keepdims: true) + 1e-20) if @norm_topk_prob
+          [indices, (weights * @scaling_factor).astype(x.dtype)]
+        end
+      end
+
+      class LongcatFlashMoE < MLX::NN::Module
+        attr_accessor :sharding_group
+
+        def initialize(args)
+          super()
+          raise ArgumentError, "Expected identity experts" unless args.zero_expert_type == "identity"
+
+          @n_routed_experts = args.n_routed_experts
+          self.router = LongcatFlashTopkRouter.new(args)
+          self.switch_mlp = SwitchLayers::SwitchGLU.new(
+            args.hidden_size, args.expert_ffn_hidden_size, @n_routed_experts
+          )
+        end
+
+        def call(x)
+          mx = MLX::Core
+          x = MLX::NN.sum_gradients(@sharding_group).call(x) if @sharding_group
+          indices, weights = router.call(x)
+          identity = indices >= @n_routed_experts
+          # Identity experts have no weights. Gather a valid regular expert
+          # index, then zero its contribution before summing across ranks.
+          regular = switch_mlp.call(x, mx.where(identity, 0, indices))
+          regular_weights = mx.where(identity, 0.0, weights)
+          output = (regular * mx.expand_dims(regular_weights, -1)).sum(axis: -2)
+          output = mx.all_sum(output, group: @sharding_group) if @sharding_group
+          output + x * mx.where(identity, weights, 0.0).sum(axis: -1, keepdims: true)
+        end
+      end
+
+      class LongcatFlashDecoderLayer < MLX::NN::Module
+        def initialize(args)
+          super()
+          self.mlp = LongcatFlashMoE.new(args)
+          self.self_attn = Array.new(2) { LongcatFlashMLA.new(args) }
+          self.mlps = Array.new(2) { LongcatFlashMLP.new(args) }
+          self.input_layernorm = Array.new(2) { MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps) }
+          self.post_attention_layernorm = Array.new(2) { MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps) }
+        end
+
+        def call(x, mask: nil, cache: nil)
+          shortcut = nil
+          2.times do |i|
+            x = x + self_attn[i].call(input_layernorm[i].call(x), mask: mask, cache: cache&.[](i))
+            normalized = post_attention_layernorm[i].call(x)
+            shortcut = mlp.call(normalized) if i.zero?
+            x = x + mlps[i].call(normalized)
+          end
+          x + shortcut
+        end
+      end
+
+      class LongcatFlashModel < MLX::NN::Module
+        def initialize(args, ngram: nil)
+          super()
+          if ngram
+            self.ngram_embeddings = ngram
+          else
+            self.embed_tokens = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
+          end
+          self.layers = Array.new(args.num_layers) { LongcatFlashDecoderLayer.new(args) }
+          self.norm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
+        end
+
+        def call(inputs, cache: nil)
+          if self[:ngram_embeddings]
+            h = ngram_embeddings.call(inputs, cache: cache&.first)
+            cache = cache&.drop(1)
+          else
+            h = embed_tokens.call(inputs)
+          end
+          mask = Models.create_attention_mask(h, cache&.first&.[](0), return_array: true)
+          layers.each_with_index do |layer, i|
+            h = layer.call(h, mask: mask, cache: cache&.[](i))
+          end
+          norm.call(h)
         end
       end
 
       class Model < MLX::NN::Module
-        def initialize(args)
+        attr_reader :args
+
+        def initialize(args, decoder: LongcatFlashModel)
           super()
           @args = args
           self.model_type = args.model_type
-          self.wrapped_model = Glm4MoeLite::Model.new(
-            Glm4MoeLite::ModelArgs.from_dict(args.to_glm4_moe_lite_dict)
-          )
+          self.model = decoder.new(args)
+          self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)
         end
 
         def call(inputs, cache: nil)
-          wrapped_model.call(inputs, cache: cache)
-        end
-
-        def sanitize(weights)
-          remapped = {}
-          flat_weights = weights.is_a?(Hash) ? weights : weights.to_h
-          flat_weights.each do |key, value|
-            remapped[_remap_weight_key(key)] = value
-          end
-          wrapped_model.sanitize(remapped)
+          lm_head.call(model.call(inputs, cache: cache))
         end
 
         def layers
-          wrapped_model.layers
+          model.layers
         end
 
-        def make_cache
-          return wrapped_model.make_cache if wrapped_model.respond_to?(:make_cache)
-
-          nil
+        def quant_predicate
+          ->(path, _) { path.end_with?("classifier") ? {group_size: 64, bits: 8} : true }
         end
 
         def cast_predicate
-          return wrapped_model.cast_predicate if wrapped_model.respond_to?(:cast_predicate)
-
-          lambda { |_key| true }
+          ->(key) { !key.include?("e_score_correction_bias") }
         end
 
-        private
+        def sanitize(weights)
+          result = weights.reject { |key, _| key.start_with?("model.mtp") }
+          args.num_layers.times do |i|
+            prefix = "model.layers.#{i}"
+            Shared::Experts.stack!(result, "#{prefix}.mlp", args.n_routed_experts)
+            2.times { |j| Shared::LatentAttention.absorb_weights!(result, "#{prefix}.self_attn.#{j}", args) }
+          end
+          result
+        end
 
-        def _remap_weight_key(key)
-          mapped = key.dup
-          mapped = mapped.gsub(".attention.", ".self_attn.")
-          mapped = mapped.gsub(".block_sparse_moe.", ".mlp.")
-          mapped = mapped.gsub(".mlp.router.", ".mlp.gate.")
-          mapped
+        def make_cache
+          layers.map { CacheList.new(KVCache.new, KVCache.new) }
+        end
+
+        def shard(group = nil)
+          group ||= MLX::Core.init
+          layers.each do |layer|
+            layer.self_attn.each { |attention| attention.shard(group) }
+            layer.mlps.each { |mlp| Shared.shard_mlp(mlp, group) }
+            layer.mlp.sharding_group = group
+            Shared.shard_mlp(layer.mlp.switch_mlp, group, in_place: true)
+          end
+          self
         end
       end
 
