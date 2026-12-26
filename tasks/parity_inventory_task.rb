@@ -24,10 +24,7 @@ class ParityInventoryTask
     switch_layers.py
   ].freeze
 
-  RB_INFRA_FILES = %w[
-    cache.rb
-    switch_layers.rb
-  ].freeze
+  RB_INFRA_FILES = PY_INFRA_FILES.map { |name| name.sub(/\.py\z/, ".rb") }.freeze
 
   def self.run!(check: false, output: DEFAULT_OUTPUT)
     output_path = resolve_output(output)
