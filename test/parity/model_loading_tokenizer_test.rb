@@ -1,4 +1,5 @@
 require_relative "../test_helper"
+require "safetensors"
 require "set"
 
 class ModelLoadingTokenizerTest < Minitest::Test

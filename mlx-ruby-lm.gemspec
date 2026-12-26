@@ -28,10 +28,10 @@ Gem::Specification.new do |s|
   s.require_paths = ["lib"]
 
   s.add_dependency "mlx", "~> 0.33.0"
-  s.add_dependency "safetensors", "~> 0.2"
   s.add_dependency "tokenizers", "~> 0.6"
 
   s.add_development_dependency "minitest", "~> 5.20"
   s.add_development_dependency "ostruct"
   s.add_development_dependency "rake", "~> 13.0"
+  s.add_development_dependency "safetensors", "~> 0.2"
 end

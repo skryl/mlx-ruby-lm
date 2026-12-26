@@ -1,4 +1,5 @@
 require_relative "../test_helper"
+require "safetensors"
 
 # Tests LoRA layers, model application, training step, and adapter save/load.
 class LoraLayersTrainingTest < Minitest::Test
