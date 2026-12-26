@@ -57,3 +57,7 @@ Run `bundle exec mlx_lm --help` to list the commands. In a source checkout, use 
 - [All documentation](docs/index.md)
 - [Package and release checks](docs/release.md)
 - [Changes in 0.33.0](CHANGELOG.md)
+
+## License
+
+Distributed under the [MIT license](LICENSE.txt). See the [upstream MLX LM notice](docs/third-party.md).

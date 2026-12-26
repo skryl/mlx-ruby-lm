@@ -27,3 +27,5 @@ Central hub for `mlx-ruby-lm` documentation.
 - [Cache](cache.md)
 - [Evaluation and Conversion Utilities](evaluation-conversion.md)
 - [Model Internals (Advanced, Non-Stable)](model-internals.md)
+
+- [Third-party notices](third-party.md)
