@@ -307,10 +307,10 @@ module MlxLm
               sanitized["#{prefix}.up_proj.weight"] = mx.swapaxes(up_proj, 1, 2)
             end
 
-            down_proj = _pop_first(
-              sanitized,
-              ["#{prefix}.down_proj", "#{prefix}.down_proj.weight"]
-            )
+            # Converted SwitchGLU checkpoints already store [experts, out, in].
+            # Some source checkpoints suffix both fused projections with .weight.
+            down_proj = sanitized.delete("#{prefix}.down_proj")
+            down_proj ||= sanitized.delete("#{prefix}.down_proj.weight") if gate_up
             if down_proj
               sanitized["#{prefix}.down_proj.weight"] = mx.swapaxes(down_proj, 1, 2)
             end
