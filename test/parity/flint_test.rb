@@ -21,6 +21,38 @@ class FlintTest < Minitest::Test
     assert_arrays_close expected, model.call(inputs).to_a, atol: 1e-5
   end
 
+  def test_left_padding_and_window_rotation
+    config = main_model_config("flint")
+    klass, args = MlxLm::Models.get_classes(config)
+    model = klass.new(args.from_dict(config))
+    model.load_weights(File.join(MAIN_FIXTURES, "flint.safetensors"), strict: true)
+    model.eval
+    tokens = MLX::Core.array([[0, 0, 1, 3, 5, 7, 2, 11], [2, 4, 6, 8, 10, 12, 14, 16]])
+    padding = [2, 0]
+    cache = [
+      MlxLm::BatchKVCache.new(left_padding: padding),
+      MlxLm::BatchRotatingKVCache.new(max_size: config.fetch("sliding_window"), left_padding: padding)
+    ]
+    model.call(tokens[:all, 0...-1], cache: cache)
+    decoded = model.call(tokens[:all, -1..], cache: cache)
+    padding.each_with_index do |pad, i|
+      reference = model.call(tokens[i..i, pad..])
+      assert_arrays_close reference[0, -1].to_a, decoded[i, 0].to_a, atol: 1e-5
+    end
+  end
+
+  def test_attention_sinks_follow_the_partitioned_query_heads
+    config = main_model_config("flint")
+    klass, args = MlxLm::Models.get_classes(config)
+    model = klass.new(args.from_dict(config))
+    model.layers.each { |layer| layer.self_attn.softmax_offset = MLX::Core.arange(4, dtype: MLX::Core.float32) }
+    model.shard(Struct.new(:size, :rank).new(2, 1))
+    model.layers.each do |layer|
+      assert_equal [2.0, 3.0], layer.self_attn.softmax_offset.to_a
+      assert_equal [2, 1], [layer.self_attn.n_heads, layer.self_attn.n_kv_heads]
+    end
+  end
+
   def test_individual_expert_projections
     config = main_model_config("flint").merge("tie_word_embeddings" => true)
     klass, args = MlxLm::Models.get_classes(config)
