@@ -45,17 +45,14 @@ module MlxLm
     module_function
 
     def make_prompt_cache(model, max_kv_size: nil)
-      if model.respond_to?(:make_cache)
-        custom = model.make_cache
-        return custom if custom
-      end
+      cache = model.make_cache if model.respond_to?(:make_cache)
+      cache ||= Array.new(model.layers.length) { KVCache.new }
+      return cache unless max_kv_size
 
-      Array.new(model.layers.length) do
-        if max_kv_size
-          RotatingKVCache.new(max_size: max_kv_size, keep: [4, max_kv_size - 1].min)
-        else
-          KVCache.new
-        end
+      cache.map do |entry|
+        next entry unless entry.instance_of?(KVCache)
+
+        RotatingKVCache.new(max_size: max_kv_size, keep: [4, max_kv_size - 1].min)
       end
     end
 

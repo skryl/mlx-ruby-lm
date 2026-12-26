@@ -11,10 +11,16 @@ module MlxLm
     module_function
 
     def class_name(cache)
+      if defined?(Models::DeepseekV41::LayerCache) && cache.instance_of?(Models::DeepseekV41::LayerCache)
+        return "LayerCache"
+      end
+
       CLASSES.key(cache.class) || raise(ArgumentError, "Unsupported cache type #{cache.class}")
     end
 
     def cache_class(name)
+      return Models::DeepseekV41::LayerCache if name == "LayerCache" && defined?(Models::DeepseekV41::LayerCache)
+
       CLASSES.fetch(name) { raise ArgumentError, "Unknown cache class #{name.inspect}" }
     end
 

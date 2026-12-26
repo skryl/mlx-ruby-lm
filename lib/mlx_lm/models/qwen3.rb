@@ -1,3 +1,7 @@
+require_relative "base"
+require_relative "rope_utils"
+require_relative "shared/dense_sharding"
+
 module MlxLm
   module Models
     module Qwen3
@@ -11,19 +15,24 @@ module MlxLm
         field :vocab_size, default: 151936
         field :num_key_value_heads, default: nil
         field :max_position_embeddings, default: 32768
-        field :rope_theta, default: 1_000_000.0
+        field :rope_theta, default: nil
+        field :rope_parameters, default: nil
         field :head_dim, default: nil
         field :tie_word_embeddings, default: true
         field :rope_scaling, default: nil
 
         def initialize(**kwargs)
           super
+          @rope_theta ||= @rope_parameters&.fetch("rope_theta", nil) || 1_000_000.0
+          @rope_scaling ||= @rope_parameters
           @num_key_value_heads ||= @num_attention_heads
           @head_dim ||= @hidden_size / @num_attention_heads
         end
       end
 
       class Attention < MLX::NN::Module
+        attr_accessor :n_heads, :n_kv_heads
+
         def initialize(args)
           super()
 
@@ -50,7 +59,6 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
           queries = q_proj.call(x)
@@ -70,7 +78,9 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(
+            queries, keys, values, cache: cache, scale: @scale, mask: mask
+          )
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -119,8 +129,7 @@ module MlxLm
           h = input_embeddings || embed_tokens.call(inputs)
           layer_cache = cache || [nil] * layers.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])
@@ -131,6 +140,8 @@ module MlxLm
       end
 
       class Model < MLX::NN::Module
+        include Shared::DenseSharding
+
         def initialize(args)
           super()
           @args = args

@@ -679,7 +679,16 @@ module OnnxExportTestHelper
     },
   }.freeze
 
+  # Keep the checkpoint parity tests and ONNX probes on the same small model
+  # shapes. Legacy models retain their original ONNX fixture where available.
+  RELEASE_CONFIGS = %w[expanded_architectures transformers_032].each_with_object({}) do |name, configs|
+    path = File.expand_path("../fixtures/#{name}.json", __dir__)
+    configs.merge!(JSON.parse(File.read(path)))
+  end.except("llama", "qwen2", "qwen3").freeze
+
   def tiny_config_for(model_type)
+    return RELEASE_CONFIGS.fetch(model_type) if RELEASE_CONFIGS.key?(model_type)
+
     explicit = EXPLICIT_TINY_CONFIGS[model_type]
     return explicit if explicit
 
@@ -764,8 +773,16 @@ module OnnxExportTestHelper
     puts JSON.generate(result)
   RUBY
 
+  # The child already computes both export and compatibility, so reuse the
+  # same isolated result across the two assertions in a test run.
+  EXPORT_RESULTS = {}
+
   def run_model_in_subprocess(model_type)
     config_json = JSON.generate(tiny_config_for(model_type))
+    EXPORT_RESULTS[config_json] ||= probe_model_in_subprocess(model_type, config_json)
+  end
+
+  def probe_model_in_subprocess(model_type, config_json)
     project_root = File.expand_path("../..", __dir__)
     timeout_seconds = Integer(ENV.fetch("ONNX_EXPORT_SUBPROCESS_TIMEOUT", "180"))
 
@@ -868,7 +885,7 @@ module OnnxExportTestHelper
 
     case result["export"]
     when "success"
-      assert true, "#{model_type}: ONNX export succeeded (#{result['onnx_size']} bytes)"
+      assert_operator result["onnx_size"], :>, 0, "#{model_type}: empty ONNX export"
       report = result["compat_report"]
       if report
         onnx_log_line("\n  [ONNX] #{model_type}: PASS — #{report['supported_nodes']}/#{report['total_nodes']} nodes, #{result['onnx_size']} bytes")
@@ -897,7 +914,7 @@ module OnnxExportTestHelper
     when "parse_error"
       flunk("#{model_type}: ONNX export subprocess parse error: stdout=#{result['stdout']}, stderr=#{result['stderr']}")
     when "timeout"
-      skip "#{model_type}: ONNX export subprocess timed out after #{result['timeout_seconds']}s"
+      flunk "#{model_type}: ONNX export subprocess timed out after #{result['timeout_seconds']}s"
     else
       flunk("#{model_type}: unexpected result — #{result.inspect}")
     end
