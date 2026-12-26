@@ -4,7 +4,7 @@
 
 Load a language model from a local checkpoint, generate and stream text, fine-tune adapters and serve OpenAI-style requests in Ruby.
 
-Version 0.33.0 targets **MLX Ruby 0.33.0** and the released [MLX LM 0.32.2](https://github.com/ml-explore/mlx-lm/tree/v0.32.2) reference. Its registry covers all 126 architecture files in that release. A registry entry establishes how to resolve a configuration. See [model coverage](docs/models.md) for the numerical tests and limitations.
+Version 0.33.0 targets **MLX Ruby 0.33.0** and the released [MLX LM 0.32.2](https://github.com/ml-explore/mlx-lm/tree/v0.32.2) reference. Its 130 registered architectures include every model in that release plus Apertus 1.5, Flint, LFM3 and Qwen4 Exp from [MLX LM at bd0c171](https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5). See [model coverage](docs/models.md) for the numerical tests and limitations.
 
 ## Installation
 

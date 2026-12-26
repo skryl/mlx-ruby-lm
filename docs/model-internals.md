@@ -45,4 +45,11 @@ bundle exec rake test:parity
 bundle exec rake onnx:report
 ```
 
+The four models added since the Python release have separate checked-in checkpoints and logits from [MLX LM at bd0c171](https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5). Tests read these fixtures offline. To regenerate them with the test environment activated, fetch that revision in the submodule and run the generator. It reads a Git archive, leaving the release checkout in place.
+
+```bash
+git -C mlx-lm fetch origin bd0c171d51c5791b9640688ae23b915cf3fdf4b5
+python3 test/fixtures/main_models/generate.py
+```
+
 The inventory compares architecture filenames and aliases with the pinned Python submodule. Regenerate it using `bundle exec rake parity:inventory` after an intentional registry change. The ONNX report command builds tiny graphs in isolated CPU processes. `bundle exec rake "onnx:report[all]"` additionally runs all CPU tests and checks full export for every registered architecture. Compatibility reports describe graph operators for the fixture shapes. They cannot establish equivalence for every checkpoint or sequence length.
