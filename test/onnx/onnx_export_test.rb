@@ -917,7 +917,6 @@ module OnnxExportTestHelper
         msg += "\n  Compat report (pre-crash): #{report['supported_nodes']}/#{report['total_nodes']} nodes"
         msg += "\n  Missing ops: #{unsupported.empty? ? 'none' : unsupported.join(', ')}"
       end
-      msg += "\n  (MoE models crash because tolist forces data-dependent control flow during tracing)"
       flunk(msg)
     when "process_error"
       flunk("#{model_type}: ONNX export process failed (exit #{result['exit_code']}): #{result['stderr']}")
