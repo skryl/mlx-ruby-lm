@@ -31,7 +31,7 @@ module MlxLm
           @rope_theta = _attn_value(args.attn_config, "rope_theta", 10_000.0).to_f
           @scale = @head_dim**(-0.5)
 
-          self.wqkv = MLX::NN::Linear.new(
+          self.Wqkv = MLX::NN::Linear.new(
             args.d_model,
             (@num_key_value_heads * 2 + @num_heads) * @head_dim,
             bias: false
@@ -40,11 +40,15 @@ module MlxLm
           self.rope = MLX::NN::RoPE.new(@head_dim, traditional: false, base: @rope_theta)
         end
 
+        def wqkv
+          self.Wqkv
+        end
+
         def call(x, mask: nil, cache: nil)
           mx = MLX::Core
           b, l, _d = x.shape
 
-          qkv = wqkv.call(x)
+          qkv = self.Wqkv.call(x)
           qkv = mx.clip(qkv, -@clip_qkv, @clip_qkv)
 
           splits = [@d_model, @d_model + @head_dim * @num_key_value_heads]
@@ -147,24 +151,14 @@ module MlxLm
           scores = scores / mx.expand_dims(mx.sum(scores, -1), -1)
           scores = scores.astype(flat_x.dtype)
 
-          expert_ids = inds.to_a
-          expert_scores = scores.to_a
-
-          outputs = Array.new(flat_x.shape[0]) do |token_idx|
-            token_ids = mx.array([token_idx], dtype: mx.int32)
-            token_state = mx.squeeze(mx.take(flat_x, token_ids, 0), 0)
-
-            token_out = nil
-            expert_ids[token_idx].each_with_index do |expert_idx, score_idx|
-              expert_out = experts[expert_idx.to_i].call(token_state)
-              weighted = expert_out * expert_scores[token_idx][score_idx].to_f
-              token_out = token_out.nil? ? weighted : (token_out + weighted)
-            end
-
-            token_out
+          # Keep routing and its gradients on the device. Converting scores to
+          # Ruby numbers would also bake the trace input's choices into ONNX.
+          output = experts.each_with_index.reduce(nil) do |sum, (expert, index)|
+            weights = mx.where(mx.equal(inds, index), scores, 0).sum(axis: -1, keepdims: true)
+            contribution = expert.call(flat_x) * weights
+            sum ? sum + contribution : contribution
           end
-
-          mx.stack(outputs, 0).reshape(orig_shape)
+          output.reshape(orig_shape)
         end
 
         private
@@ -201,22 +195,13 @@ module MlxLm
         def call(inputs, cache: nil)
           h = wte.call(inputs)
           layer_cache = cache || [nil] * blocks.length
-          mask = _create_attention_mask(h, layer_cache[0])
+          mask = Models.create_attention_mask(h, layer_cache[0])
 
           blocks.each_with_index do |layer, layer_idx|
             h = layer.call(h, mask: mask, cache: layer_cache[layer_idx])
           end
 
           norm_f.call(h)
-        end
-
-        private
-
-        def _create_attention_mask(hidden, cache)
-          return cache.make_mask(hidden.shape[1]) if cache && cache.respond_to?(:make_mask)
-          return nil if hidden.shape[1] == 1
-
-          "causal"
         end
       end
 
@@ -239,6 +224,7 @@ module MlxLm
         end
 
         def sanitize(weights)
+          weights = weights.transform_keys { |key| key.sub(".attn.wqkv.", ".attn.Wqkv.") }
           mx = MLX::Core
           num_experts = _ffn_value(@args.ffn_config, "moe_num_experts", 0).to_i
           return weights if num_experts <= 0

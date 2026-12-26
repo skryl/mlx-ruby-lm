@@ -106,33 +106,31 @@ module MlxLm
         end
       end
 
+      class PlamoDecoder < MLX::NN::Module
+        def initialize(config)
+          super()
+          self.layers = Array.new(config.num_hidden_layers) { DecoderLayer.new(config) }
+        end
+      end
+
       class PlamoModel < MLX::NN::Module
         def initialize(config)
           super()
           self.embed_tokens = MLX::NN::Embedding.new(config.vocab_size, config.hidden_size)
-          self.layers = Array.new(config.num_hidden_layers) { DecoderLayer.new(config) }
+          self.layers = PlamoDecoder.new(config)
           self.norm = MLX::NN::RMSNorm.new(config.hidden_size, eps: config.rms_norm_eps)
         end
 
         def call(inputs, cache: nil)
           h = embed_tokens.call(inputs)
-          layer_cache = cache || [nil] * layers.length
-          mask = _create_attention_mask(h, layer_cache[0])
+          layer_cache = cache || [nil] * layers.layers.length
+          mask = Models.create_attention_mask(h, layer_cache[0])
 
-          layers.each_with_index do |layer, i|
+          layers.layers.each_with_index do |layer, i|
             h = layer.call(h, attention_mask: mask, cache: layer_cache[i])
           end
 
           norm.call(h)
-        end
-
-        private
-
-        def _create_attention_mask(h, cache)
-          return cache.make_mask(h.shape[1]) if cache && cache.respond_to?(:make_mask)
-          return nil if h.shape[1] == 1
-
-          "causal"
         end
       end
 
@@ -150,11 +148,12 @@ module MlxLm
         end
 
         def sanitize(weights)
-          weights.reject { |k, _| k.include?("self_attn.rotary_emb.inv_freq") }
+          cleaned = weights.reject { |k, _| k.include?("self_attn.rotary_emb.inv_freq") }
+          cleaned.transform_keys { |key| key.sub(/\Amodel\.layers\.(?=\d+\.)/, "model.layers.layers.") }
         end
 
         def layers
-          model.layers
+          model.layers.layers
         end
       end
 
