@@ -686,10 +686,14 @@ module OnnxExportTestHelper
 
   # Keep the checkpoint parity tests and ONNX probes on the same small model
   # shapes. Legacy models retain their original ONNX fixture where available.
-  RELEASE_CONFIGS = %w[expanded_architectures transformers_032].each_with_object({}) do |name, configs|
+  MAIN_CONFIGS = %w[apertus1p5 flint lfm3 qwen4_exp].to_h do |name|
+    path = File.expand_path("../fixtures/main_models/#{name}.json", __dir__)
+    [name, JSON.parse(File.read(path))]
+  end.freeze
+  GENERATED_CONFIGS = %w[expanded_architectures transformers_032].each_with_object({}) do |name, configs|
     path = File.expand_path("../fixtures/#{name}.json", __dir__)
     configs.merge!(JSON.parse(File.read(path)))
-  end.except("llama", "qwen2", "qwen3").freeze
+  end.except("llama", "qwen2", "qwen3").merge(MAIN_CONFIGS).freeze
 
   HYBRID_CONFIGS = %w[qwen_hybrid decoder_updates mixture_updates attention_updates latent_updates routing_updates projection_updates hybrid_updates legacy_updates].each_with_object({}) do |name, configs|
     configs.merge!(JSON.parse(File.read(File.expand_path("../fixtures/#{name}.json", __dir__))))
@@ -697,7 +701,7 @@ module OnnxExportTestHelper
 
   def tiny_config_for(model_type)
     return HYBRID_CONFIGS.fetch(model_type) if HYBRID_CONFIGS.key?(model_type)
-    return RELEASE_CONFIGS.fetch(model_type) if RELEASE_CONFIGS.key?(model_type)
+    return GENERATED_CONFIGS.fetch(model_type) if GENERATED_CONFIGS.key?(model_type)
 
     explicit = EXPLICIT_TINY_CONFIGS[model_type]
     return explicit if explicit

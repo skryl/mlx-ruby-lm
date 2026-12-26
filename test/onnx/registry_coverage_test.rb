@@ -5,7 +5,7 @@ require_relative "release_models_test"
 
 class OnnxRegistryCoverageTest < Minitest::Test
   def test_every_registered_model_has_onnx_wrapper_test
-    generated = OnnxExportTestHelper::RELEASE_CONFIGS.keys
+    generated = OnnxExportTestHelper::GENERATED_CONFIGS.keys
     generated.each do |name|
       assert MlxLm::Models::REGISTRY.key?(name), "No registered model for #{name}"
       assert OnnxExportReleaseModelsTest.method_defined?("test_onnx_export_#{name}")
