@@ -57,8 +57,8 @@ class HybridUpdatesTest < Minitest::Test
       when "falcon_h1"
         assert_equal 3, cache.length
         cache.each do |pair|
-          assert_equal [2, 2, 48], pair[0][0].shape
-          assert_equal [2, 4, 4, 8], pair[0][1].shape
+          assert_equal [2, 2, 160], pair[0][0].shape
+          assert_equal [2, 4, 8, 32], pair[0][1].shape
           assert_equal 6, pair[1].offset
         end
       when "bailing_moe_linear"
@@ -97,17 +97,17 @@ class HybridUpdatesTest < Minitest::Test
     model = build_model("falcon_h1")
     prefix = "model.layers.0.mamba"
     weights = {
-      "#{prefix}.conv1d.weight" => mx.ones([48, 1, 3]),
-      "#{prefix}.in_proj.weight" => mx.ones([68, 16]),
-      "#{prefix}.out_proj.weight" => mx.ones([16, 16]),
+      "#{prefix}.conv1d.weight" => mx.ones([160, 1, 3]),
+      "#{prefix}.in_proj.weight" => mx.ones([196, 16]),
+      "#{prefix}.out_proj.weight" => mx.ones([16, 32]),
       "model.embed_tokens.weight" => mx.ones([32, 16]),
       "lm_head.weight" => mx.ones([32, 16]),
     }
     converted = model.sanitize(weights)
     assert_same converted, model.sanitize(converted)
-    assert_equal [48, 3, 1], converted.fetch("#{prefix}.conv1d.weight").shape
+    assert_equal [160, 3, 1], converted.fetch("#{prefix}.conv1d.weight").shape
     scales = converted.fetch("#{prefix}.in_proj.weight")
-    [0, 16, 32, 48, 64].zip(model.args.ssm_multipliers).each do |row, multiplier|
+    [0, 32, 64, 128, 192].zip(model.args.ssm_multipliers).each do |row, multiplier|
       assert_in_delta multiplier * model.args.ssm_in_multiplier, scales[row, 0].item, 1e-6
     end
     assert_in_delta model.args.ssm_out_multiplier, converted.fetch("#{prefix}.out_proj.weight")[0, 0].item, 1e-6

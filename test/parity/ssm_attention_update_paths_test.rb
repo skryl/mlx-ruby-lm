@@ -120,19 +120,23 @@ class SsmAttentionUpdatePathsTest < Minitest::Test
   def test_one_step_update_matches_full_recurrence
     ssm = MlxLm::Models::SSM
     mx = MLX::Core
-    x = values(2, 4, 4, 3)
-    b = values(2, 4, 2, 5)
     dt = values(2, 4, 4)
     args = values(4)
-    state = values(2, 4, 3, 5)
-    expected, expected_state = ssm.ssm_attn(x, args, b, -b, args, dt, args, state: state)
-    pieces = Array.new(4) do |i|
-      step = b[:all, i..i]
-      y, state = ssm.ssm_update_kernel(x[:all, i..i], args, step, -step, args, dt[:all, i..i], args, state)
-      y
+    # Upstream Metal assigns state_dim / 32 elements to each SIMD lane.
+    # The model fixtures use a full tile. Ruby also supports shorter states.
+    [[3, 5], [8, 32]].each do |head_dim, state_dim|
+      x = values(2, 4, 4, head_dim)
+      b = values(2, 4, 2, state_dim)
+      state = values(2, 4, head_dim, state_dim)
+      expected, expected_state = ssm.ssm_attn(x, args, b, -b, args, dt, args, state: state)
+      pieces = Array.new(4) do |i|
+        step = b[:all, i..i]
+        y, state = ssm.ssm_update_kernel(x[:all, i..i], args, step, -step, args, dt[:all, i..i], args, state)
+        y
+      end
+      assert_arrays_close(expected.to_a, mx.concatenate(pieces, 1).to_a)
+      assert_arrays_close(expected_state.to_a, state.to_a)
     end
-    assert_arrays_close(expected.to_a, mx.concatenate(pieces, 1).to_a)
-    assert_arrays_close(expected_state.to_a, state.to_a)
   end
 
   private

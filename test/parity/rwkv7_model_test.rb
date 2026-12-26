@@ -13,6 +13,24 @@ class Rwkv7ModelRwkv7Test < Minitest::Test
     @mx = MLX::Core
   end
 
+  def test_time_mixing_matches_step_outputs_and_final_state
+    rwkv = MlxLm::Models::Rwkv7
+    # The upstream Metal kernel stores head_dim / 32 values per SIMD lane.
+    # Exercise the full-width path and Ruby's small-head implementation.
+    [4, 32].each do |dim|
+      @mx.random_seed(19)
+      inputs = Array.new(6) { @mx.random_uniform([2, 3, 2, dim], -0.2, 0.2, @mx.float32) }
+      state = @mx.random_uniform([2, 2, dim, dim], -0.2, 0.2, @mx.float32)
+      output, final_state = rwkv.wkv7_kernel(*inputs, state)
+      steps = Array.new(3) do |i|
+        y, state = rwkv.wkv7_step_ops(*inputs.map { |x| x[:all, i] }, state)
+        @mx.squeeze(y, -1)
+      end
+      assert_operator (output - @mx.stack(steps, 1)).abs.max.item, :<, 1e-5
+      assert_operator (final_state - state).abs.max.item, :<, 1e-5
+    end
+  end
+
   def test_rwkv7_construct_forward_shape_sanitize_and_cache
     args = MlxLm::Models::Rwkv7::ModelArgs.from_dict({
       "model_type" => "rwkv7",

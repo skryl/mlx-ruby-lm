@@ -206,10 +206,10 @@
   "rwkv7": {
     "model_type": "rwkv7",
     "vocab_size": 32,
-    "hidden_size": 16,
-    "intermediate_size": 32,
+    "hidden_size": 64,
+    "intermediate_size": 128,
     "norm_eps": 0.00001,
-    "head_dim": 4,
+    "head_dim": 32,
     "num_hidden_layers": 2,
     "a_low_rank_dim": 4,
     "v_low_rank_dim": 8,
