@@ -12,7 +12,7 @@ The runtime gems are `mlx ~> 0.33.0`, `tokenizers ~> 0.6` and `webrick ~> 1.9`. 
 
 Prebuilt extensions for the locked `tokenizers` and `safetensors` gems cover Ruby through 4.0. On Ruby 4.1, install Bundler 4.1.4 or newer, stable Rust with Cargo and the libclang development files. Ubuntu provides `libclang-dev`. macOS includes libclang in the Xcode toolchain.
 
-These gems currently pin Rust bindings that refer to `rb_matchext_struct`, which Ruby 4.1 removed. The included [Cargo helper](../script/cargo-ruby41) selects `rb-sys` 0.9.130 when building the affected versions from source. It passes all other commands through to Cargo unchanged.
+These gems pin Rust bindings that predate Ruby 4.1’s changes to match data and typed data. The included [Cargo helper](../script/cargo-ruby41) selects `rb-sys` 0.9.130 and `magnus` 0.8.5 when building the affected versions from source. It passes all other commands through to Cargo unchanged.
 
 Run the following in your shell before installing the gems. From a source checkout, use `export CARGO="$PWD/script/cargo-ruby41"`. For a published release, extract the same helper from the package first.
 
