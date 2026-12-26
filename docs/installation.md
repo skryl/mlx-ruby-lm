@@ -42,7 +42,7 @@ gem "mlx-ruby-lm", "~> 0.33.0"
 
 ```bash
 bundle install
-bundle exec ruby -rmlx_lm -e 'abort unless MLX.native_available?'
+bundle exec ruby -e 'require "mlx_lm"; abort unless MLX.native_available?'
 bundle exec mlx_lm --version
 ```
 
@@ -53,7 +53,8 @@ The upstream model source tree is used for development comparisons. Normal model
 The default device is CPU. Set `MLX_DEFAULT_DEVICE=gpu` before loading the gem to request an available GPU. A system without a GPU can fall back to CPU. Verify the device if GPU execution is required.
 
 ```bash
-MLX_DEFAULT_DEVICE=gpu bundle exec ruby -rmlx_lm -e '
+MLX_DEFAULT_DEVICE=gpu bundle exec ruby -e '
+  require "mlx_lm"
   mx = MLX::Core
   abort "GPU unavailable" unless mx.is_available(mx.gpu) && mx.default_device == mx.gpu
   p mx.device_info(mx.gpu)
