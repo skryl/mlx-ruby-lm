@@ -1,6 +1,15 @@
+# frozen_string_literal: true
+
+require_relative "../model_args"
+require_relative "../models"
+require_relative "base"
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module InternLM2
+      DynamicNTKScalingRoPE = Models::DynamicNTKScalingRoPE
+
       class ModelArgs < BaseModelArgs
         field :model_type, default: "internlm2"
         field :hidden_size, default: 4096
@@ -20,6 +29,14 @@ module MlxLm
         def initialize(**kwargs)
           super
           @num_key_value_heads ||= @num_attention_heads
+          return unless @rope_scaling && !@rope_scaling.empty?
+
+          unless @rope_scaling.key?("factor") && @rope_scaling.key?("type")
+            raise ArgumentError, "rope_scaling must contain factor and type"
+          end
+          unless %w[linear dynamic].include?(@rope_scaling["type"])
+            raise ArgumentError, "InternLM2 supports linear or dynamic RoPE scaling"
+          end
         end
       end
 
@@ -29,6 +46,7 @@ module MlxLm
           dim = args.hidden_size
           @n_heads = args.num_attention_heads
           @n_kv_heads = args.num_key_value_heads
+          @groups = @n_heads / @n_kv_heads
           @head_dim = dim / @n_heads
           @scale = @head_dim**(-0.5)
 
@@ -37,25 +55,19 @@ module MlxLm
           self.wqkv = MLX::NN::Linear.new(dim, total_qkv, bias: args.bias)
           self.wo = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: args.bias)
 
-          self.rope = MLX::NN::RoPE.new(
-            @head_dim,
-            traditional: args.rope_traditional,
-            base: args.rope_theta
+          self.rope = Models.initialize_rope(
+            @head_dim, args.rope_theta, args.rope_traditional, args.rope_scaling,
+            max_position_embeddings: args.max_position_embeddings
           )
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
-          b, l, _d = x.shape
-
-          qkv = wqkv.call(x)
-          q_size = @n_heads * @head_dim
-          kv_size = @n_kv_heads * @head_dim
-          queries, keys, values = mx.split(qkv, [q_size, q_size + kv_size], 2)
-
-          queries = queries.reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
-          keys = keys.reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
-          values = values.reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
+          b, l, = x.shape
+          # Each KV group stores its query heads followed by its key and value.
+          qkv = wqkv.call(x).reshape(b, l, @n_kv_heads, @groups + 2, @head_dim)
+          queries = qkv[:ellipsis, 0...@groups, :all].reshape(b, l, @n_heads, @head_dim).swapaxes(1, 2)
+          keys = qkv[:ellipsis, -2, :all].swapaxes(1, 2)
+          values = qkv[:ellipsis, -1, :all].swapaxes(1, 2)
 
           if cache
             queries = rope.call(queries, offset: cache.offset)
@@ -66,7 +78,7 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          output = mx.scaled_dot_product_attention(queries, keys, values, @scale, mask)
+          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           wo.call(output)
         end
@@ -115,8 +127,7 @@ module MlxLm
           h = tok_embeddings.call(inputs)
           layer_cache = cache || [nil] * layers.length
 
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
+          mask = Models.create_attention_mask(h, layer_cache.first)
 
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: mask, cache: layer_cache[i])
@@ -127,9 +138,12 @@ module MlxLm
       end
 
       class Model < MLX::NN::Module
+        attr_reader :args, :model_type
+
         def initialize(args)
           super()
           @args = args
+          @model_type = args.model_type
           self.model = InternLM2Model.new(args)
           unless args.tie_word_embeddings
             self.output = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)

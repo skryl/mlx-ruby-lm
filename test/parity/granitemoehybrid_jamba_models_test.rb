@@ -53,39 +53,38 @@ class GranitemoehybridJambaModelsTest < Minitest::Test
     @mx.eval(output)
     assert_equal [1, 3, 73], output.shape
 
-    input_linear = @mx.array((0...24).to_a, dtype: @mx.float32).reshape([4, 6])
-    output_linear = @mx.array((0...12).to_a, dtype: @mx.float32).reshape([3, 4])
-    expected_gate, _expected_up = @mx.split(input_linear, [3], 1)
+    input_linear = @mx.arange(0, 2 * 128 * 32, 1, @mx.float32).reshape(2, 128, 32)
+    output_linear = @mx.zeros([2, 32, 64])
+    prefix = "model.layers.0.block_sparse_moe"
     weights = {
-      "model.layers.0.block_sparse_moe.input_linear.weight" => input_linear,
-      "model.layers.0.block_sparse_moe.output_linear.weight" => output_linear,
-      "model.layers.0.mamba.in_proj.weight" => @mx.zeros([32, 32]).astype(@mx.float32),
-      "model.layers.0.temporal_block.linear_out.weight" => @mx.ones([32, 32]).astype(@mx.float32),
-      "model.norm.weight" => @mx.ones([32]).astype(@mx.float32),
+      "#{prefix}.input_linear.weight" => input_linear,
+      "#{prefix}.output_linear.weight" => output_linear,
+      "model.layers.0.mamba.in_proj.weight" => @mx.zeros([324, 32]),
+      "model.layers.0.mamba.conv1d.weight" => @mx.ones([288, 1, 3]),
+      "model.norm.weight" => @mx.ones([32]),
+      "lm_head.weight" => @mx.zeros([73, 32]),
     }
 
     sanitized = model.sanitize(weights)
-    mapped_gate = sanitized["model.layers.0.mlp_block.switch_mlp.gate_proj.weight"]
-    mapped_in_proj = sanitized["model.layers.0.temporal_block.linear_x.weight"]
-    pass_through = sanitized["model.layers.0.temporal_block.linear_out.weight"]
-    mapped_final_norm = sanitized["model.final_norm.weight"]
-    @mx.eval(mapped_gate, mapped_in_proj, pass_through, mapped_final_norm)
-
-    refute sanitized.key?("model.layers.0.block_sparse_moe.input_linear.weight")
-    refute sanitized.key?("model.layers.0.block_sparse_moe.output_linear.weight")
-    refute sanitized.key?("model.layers.0.mamba.in_proj.weight")
-    refute sanitized.key?("model.norm.weight")
-    assert sanitized.key?("model.layers.0.mlp_block.switch_mlp.gate_proj.weight")
-    assert sanitized.key?("model.layers.0.mlp_block.switch_mlp.up_proj.weight")
-    assert sanitized.key?("model.layers.0.mlp_block.switch_mlp.down_proj.weight")
-    assert sanitized.key?("model.layers.0.temporal_block.linear_x.weight")
-    assert sanitized.key?("model.layers.0.temporal_block.linear_out.weight")
-    assert sanitized.key?("model.final_norm.weight")
-    assert_equal [4, 3], mapped_gate.shape
-    assert_equal expected_gate.to_a, mapped_gate.to_a
+    gate = sanitized.fetch("#{prefix}.switch_mlp.gate_proj.weight")
+    up = sanitized.fetch("#{prefix}.switch_mlp.up_proj.weight")
+    refute sanitized.key?("#{prefix}.input_linear.weight")
+    refute sanitized.key?("#{prefix}.output_linear.weight")
+    refute sanitized.key?("lm_head.weight")
+    assert_equal [2, 64, 32], gate.shape
+    assert_equal input_linear.to_a, @mx.concatenate([gate, up], 1).to_a
+    assert_same output_linear, sanitized.fetch("#{prefix}.switch_mlp.down_proj.weight")
+    assert_equal [288, 3, 1], sanitized.fetch("model.layers.0.mamba.conv1d.weight").shape
+    assert sanitized.key?("model.layers.0.mamba.in_proj.weight")
+    assert sanitized.key?("model.norm.weight")
+    assert_equal({ group_size: 64, bits: 8 }, model.quant_predicate.call("#{prefix}.router.layer", nil))
 
     cache = model.make_cache
-    assert_equal 2, cache.length
+    assert_equal [MlxLm::ArraysCache, MlxLm::KVCache], cache.map(&:class)
+    model.call(tokens, cache: cache)
+    assert_equal [1, 2, 288], cache.first[0].shape
+    assert_equal [1, 4, 8, 128], cache.first[1].shape
+    assert_equal 3, cache.last.offset
   end
 end
 

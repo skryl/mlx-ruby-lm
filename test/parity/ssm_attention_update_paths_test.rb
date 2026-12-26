@@ -4,6 +4,8 @@ require_relative "../test_helper"
 require_relative "../../lib/mlx_lm/models/ssm"
 
 class SsmAttentionUpdatePathsTest < Minitest::Test
+  include ParityTestHelpers
+
   def test_compute_dt_applies_softplus_and_clip
     mx = MLX::Core
 
@@ -85,9 +87,58 @@ class SsmAttentionUpdatePathsTest < Minitest::Test
     assert_equal [1, 2, 2, 3], state.shape
   end
 
-  def test_ssm_update_kernel_explicitly_not_implemented
-    assert_raises(NotImplementedError) do
-      MlxLm::Models::SSM.ssm_update_kernel(nil)
+  def test_chunked_grouped_ssm_with_unequal_lengths_matches_python
+    mx = MLX::Core
+    expected = python_eval(<<~PYTHON)
+      import json, math
+      import mlx.core as mx
+      from mlx_lm.models.ssm import ssm_attn
+
+      def values(*shape):
+          return (mx.arange(math.prod(shape), dtype=mx.float32).reshape(shape) % 17 - 8) / 16
+
+      x = values(2, 7, 4, 3)
+      b = values(2, 7, 2, 5)
+      lengths = mx.array([4, 7])
+      out, state = ssm_attn(
+          x, values(4), b, -b, values(4), values(2, 7, 4), values(4),
+          state=values(2, 4, 3, 5), time_step_limit=(0.1, 0.9),
+          mask=mx.arange(7) < lengths[:, None], lengths=lengths, step=3
+      )
+      print(json.dumps([out.tolist(), state.tolist()]))
+    PYTHON
+    lengths = mx.array([4, 7])
+    b = values(2, 7, 2, 5)
+    actual = MlxLm::Models::SSM.ssm_attn(
+      values(2, 7, 4, 3), values(4), b, -b, values(4), values(2, 7, 4), values(4),
+      state: values(2, 4, 3, 5), time_step_limit: [0.1, 0.9],
+      mask: mx.arange(7) < lengths.reshape(2, 1), lengths: lengths, step: 3
+    )
+    expected.zip(actual).each { |ref, tensor| assert_arrays_close(ref, tensor.to_a) }
+  end
+
+  def test_one_step_update_matches_full_recurrence
+    ssm = MlxLm::Models::SSM
+    mx = MLX::Core
+    x = values(2, 4, 4, 3)
+    b = values(2, 4, 2, 5)
+    dt = values(2, 4, 4)
+    args = values(4)
+    state = values(2, 4, 3, 5)
+    expected, expected_state = ssm.ssm_attn(x, args, b, -b, args, dt, args, state: state)
+    pieces = Array.new(4) do |i|
+      step = b[:all, i..i]
+      y, state = ssm.ssm_update_kernel(x[:all, i..i], args, step, -step, args, dt[:all, i..i], args, state)
+      y
     end
+    assert_arrays_close(expected.to_a, mx.concatenate(pieces, 1).to_a)
+    assert_arrays_close(expected_state.to_a, state.to_a)
+  end
+
+  private
+
+  def values(*shape)
+    mx = MLX::Core
+    (mx.arange(0, shape.reduce(:*), 1, mx.float32).reshape(shape) % 17 - 8) / 16
   end
 end

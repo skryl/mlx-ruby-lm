@@ -1,3 +1,9 @@
+# frozen_string_literal: true
+
+require_relative "shared/decoder"
+require_relative "activations"
+require_relative "qwen3"
+
 module MlxLm
   module Models
     module Qwen3VL
@@ -6,18 +12,20 @@ module MlxLm
         field :text_config, default: nil
 
         def self.from_dict(params)
-          return super if params.key?("text_config")
+          return super if params.key?("text_config") || params.key?(:text_config)
 
-          new(model_type: params["model_type"], text_config: params)
+          super(params.merge("text_config" => params))
         end
       end
 
       class Model < MLX::NN::Module
-        def initialize(args)
+        attr_reader :args
+
+        def initialize(args, text_module: Qwen3)
           super()
           @args = args
           self.model_type = args.model_type
-          self.language_model = Qwen3::Model.new(Qwen3::ModelArgs.from_dict(args.text_config))
+          self.language_model = text_module::Model.new(text_module::ModelArgs.from_dict(args.text_config))
         end
 
         def call(inputs, cache: nil, input_embeddings: nil)
@@ -25,16 +33,15 @@ module MlxLm
         end
 
         def sanitize(weights)
-          nested = MLX::Utils.tree_unflatten(weights.to_a)
-          nested.delete("vision_tower") if nested.is_a?(Hash)
+          # Hugging Face stores both towers under model.* in recent releases.
+          # Earlier checkpoints either use language_model.* or bare text keys.
+          weights.each_with_object({}) do |(key, value), result|
+            next if key.start_with?("visual.", "vision_tower.", "model.visual.", "model.vision_tower.")
 
-          flattened = MLX::Utils.tree_flatten(nested, destination: {})
-          sanitized = {}
-          flattened.each do |key, value|
-            sanitized_key = key.start_with?("language_model.") ? key : "language_model.#{key}"
-            sanitized[sanitized_key] = value
+            key = key.sub(/\Amodel\.language_model\./, "model.")
+            key = "language_model.#{key}" unless key.start_with?("language_model.")
+            result[key] = value
           end
-          sanitized
         end
 
         def layers

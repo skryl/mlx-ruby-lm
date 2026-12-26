@@ -1,5 +1,10 @@
+# frozen_string_literal: true
+
+require_relative "shared/decoder"
+require_relative "shared/experts"
+require_relative "shared/distributed"
+require_relative "activations"
 require_relative "qwen3"
-require_relative "switch_layers"
 
 module MlxLm
   module Models
@@ -19,144 +24,131 @@ module MlxLm
         end
       end
 
-      class SparseMoeBlock < MLX::NN::Module
+      class Attention < Shared::QKNormAttention
+        def initialize(args, _layer_idx)
+          super(args)
+          self.rope = MLX::NN::RoPE.new(args.head_dim, traditional: false, base: args.rope_theta)
+        end
+
+        def shard(group)
+          unless (@n_heads % group.size).zero? && (@n_kv_heads % group.size).zero?
+            raise ArgumentError, "attention and KV heads must be divisible by the group size"
+          end
+          %i[q_proj k_proj v_proj].each do |key|
+            self[key] = MLX::NN.shard_linear(self[key], "all-to-sharded", group: group)
+          end
+          self.o_proj = MLX::NN.shard_linear(o_proj, "sharded-to-all", group: group)
+          @n_heads /= group.size
+          @n_kv_heads /= group.size
+        end
+      end
+
+      MLP = Qwen3::MLP
+
+      class Qwen3MoeSparseMoeBlock < MLX::NN::Module
+        attr_accessor :sharding_group
+
         def initialize(args)
           super()
-          @top_k = [args.num_experts_per_tok.to_i, 1].max
-          @num_experts = args.num_experts
+          @top_k = args.num_experts_per_tok.clamp(1, args.num_experts)
           @norm_topk_prob = args.norm_topk_prob
-
-          dim = args.hidden_size
-          hidden_dim = args.moe_intermediate_size
-
-          self.gate = MLX::NN::Linear.new(dim, @num_experts, bias: false)
-          self.switch_mlp = SwitchLayers::SwitchGLU.new(dim, hidden_dim, @num_experts)
+          self.gate = MLX::NN::Linear.new(args.hidden_size, args.num_experts, bias: false)
+          self.switch_mlp = SwitchLayers::SwitchGLU.new(args.hidden_size, args.moe_intermediate_size, args.num_experts)
         end
 
         def call(x)
           mx = MLX::Core
-
-          gates = gate.call(x)
-          gates = mx.softmax(gates.astype(mx.float32), -1).astype(gates.dtype)
-
-          k = [@top_k, @num_experts].min
-          inds = mx.stop_gradient(mx.argpartition(gates * -1.0, k - 1, -1))
-          take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
-          scores = mx.take_along_axis(gates, inds, -1)
-
-          if @norm_topk_prob
-            denom = mx.expand_dims(mx.sum(scores, -1), -1)
-            scores = scores / denom
-          end
-
-          y = switch_mlp.call(x, inds)
-          mx.sum(y * mx.expand_dims(scores, -1), -2)
+          x = MLX::NN.sum_gradients(@sharding_group).call(x) if @sharding_group
+          gates = mx.softmax(gate.call(x), axis: -1, precise: true)
+          indices = mx.stop_gradient(mx.argpartition(gates, -@top_k, -1)[:ellipsis, -@top_k..])
+          scores = mx.take_along_axis(gates, indices, -1)
+          scores = scores / scores.sum(axis: -1, keepdims: true) if @norm_topk_prob
+          y = switch_mlp.call(x, indices)
+          y = (y * mx.expand_dims(scores, -1)).sum(-2).astype(y.dtype)
+          @sharding_group ? mx.all_sum(y, group: @sharding_group) : y
         end
       end
+      SparseMoeBlock = Qwen3MoeSparseMoeBlock
 
-      class DecoderLayer < MLX::NN::Module
+      class Qwen3MoeDecoderLayer < Shared::PreNormBlock
         def initialize(args, layer_idx)
-          super()
-          self.self_attn = Qwen3::Attention.new(args)
-          self.input_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
-          self.post_attention_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
-
-          if _use_sparse_moe_layer?(args, layer_idx)
-            self.mlp = SparseMoeBlock.new(args)
-          else
-            self.mlp = Qwen3::MLP.new(args.hidden_size, args.intermediate_size)
-          end
-        end
-
-        def call(x, mask: nil, cache: nil)
-          r = self_attn.call(input_layernorm.call(x), mask: mask, cache: cache)
-          h = x + r
-          r = mlp.call(post_attention_layernorm.call(h))
-          h + r
-        end
-
-        private
-
-        def _use_sparse_moe_layer?(args, layer_idx)
-          sparse_step = [args.decoder_sparse_step.to_i, 1].max
-          mlp_only_layers = args.mlp_only_layers || []
-
-          !mlp_only_layers.include?(layer_idx) &&
-            args.num_experts.to_i > 0 &&
+          sparse_step = [args.decoder_sparse_step, 1].max
+          sparse = args.num_experts.positive? && !args.mlp_only_layers.include?(layer_idx) &&
             ((layer_idx + 1) % sparse_step).zero?
+          mlp = sparse ? Qwen3MoeSparseMoeBlock.new(args) : MLP.new(args.hidden_size, args.intermediate_size)
+          super(args, Attention.new(args, layer_idx), mlp)
         end
       end
+      DecoderLayer = Qwen3MoeDecoderLayer
 
       class Qwen3MoeModel < MLX::NN::Module
+        include Shared::Pipeline
+
         def initialize(args)
           super()
-          @args = args
           self.embed_tokens = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
-          self.layers = Array.new(args.num_hidden_layers) { |layer_idx| DecoderLayer.new(args, layer_idx) }
+          self.layers = Array.new(args.num_hidden_layers) { |i| Qwen3MoeDecoderLayer.new(args, i) }
           self.norm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
         end
 
         def call(inputs, cache: nil, input_embeddings: nil)
           h = input_embeddings || embed_tokens.call(inputs)
-          layer_cache = cache || [nil] * layers.length
-
-          mask = nil
-          mask = "causal" if h.shape[1] > 1
-
-          layers.each_with_index do |layer, layer_idx|
-            h = layer.call(h, mask: mask, cache: layer_cache[layer_idx])
+          mask = Models.create_attention_mask(h, cache&.first)
+          h = receive_hidden(h)
+          pipeline_layers.each_with_index do |layer, i|
+            h = layer.call(h, mask: mask, cache: cache&.[](i))
           end
-
-          norm.call(h)
+          norm.call(send_hidden(h, cache&.last))
         end
       end
 
       class Model < MLX::NN::Module
+        attr_reader :args
+
         def initialize(args)
           super()
           @args = args
           self.model_type = args.model_type
           self.model = Qwen3MoeModel.new(args)
-          unless args.tie_word_embeddings
-            self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)
-          end
+          self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false) unless args.tie_word_embeddings
         end
 
         def call(inputs, cache: nil, input_embeddings: nil)
           out = model.call(inputs, cache: cache, input_embeddings: input_embeddings)
-          if @args.tie_word_embeddings
-            model.embed_tokens.as_linear(out)
-          else
-            lm_head.call(out)
-          end
+          args.tie_word_embeddings ? model.embed_tokens.as_linear(out) : lm_head.call(out)
         end
 
         def sanitize(weights)
-          mx = MLX::Core
-
           result = weights.dup
-          result.delete("lm_head.weight") if @args.tie_word_embeddings
-          return result unless result.key?("model.layers.0.mlp.experts.0.up_proj.weight")
-
-          @args.num_hidden_layers.times do |layer_idx|
-            prefix = "model.layers.#{layer_idx}.mlp"
-            %w[up_proj down_proj gate_proj].each do |projection|
-              expert_keys = (0...@args.num_experts).map do |expert_idx|
-                "#{prefix}.experts.#{expert_idx}.#{projection}.weight"
-              end
-              next unless expert_keys.all? { |key| result.key?(key) }
-
-              stacked = expert_keys.map { |key| result.delete(key) }
-              result["#{prefix}.switch_mlp.#{projection}.weight"] = mx.stack(stacked)
-            end
+          result.delete("lm_head.weight") if args.tie_word_embeddings
+          # A dense prefix or a pipeline partition can omit layer zero.
+          layers = result.keys.filter_map { |key| key[/\Amodel\.layers\.(\d+)\.mlp\.experts\.0\.up_proj\.weight\z/, 1] }
+          layers.each do |i|
+            Shared::Experts.stack!(result, "model.layers.#{i}.mlp", args.num_experts)
           end
-
           result
         end
 
+        def shard(group = nil)
+          group ||= MLX::Core.init
+          layers.each do |layer|
+            layer.self_attn.shard(group)
+            if layer.mlp.is_a?(Qwen3MoeSparseMoeBlock)
+              layer.mlp.sharding_group = group
+              Shared.shard_mlp(layer.mlp.switch_mlp, group, in_place: true)
+            else
+              Shared.shard_mlp(layer.mlp, group)
+            end
+          end
+          self
+        end
+
+        def quant_predicate
+          ->(path, _) { path.end_with?("mlp.gate") ? {group_size: 64, bits: 8} : true }
+        end
+
         def layers
-          model.layers
+          model.pipeline_layers
         end
       end
 

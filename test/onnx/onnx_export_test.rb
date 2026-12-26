@@ -200,6 +200,11 @@ module OnnxExportTestHelper
   }.freeze
 
   MODEL_TINY_CONFIG_OVERRIDES = {
+    "phixtral" => {"model_dim" => 64, "num_vocab" => 128},
+    "openelm" => {
+      "model_dim" => 64, "num_transformer_layers" => 2,
+      "num_query_heads" => [2], "num_kv_heads" => [1],
+    },
     "dots1" => {
       "first_k_dense_replace" => 1,
       "moe_intermediate_size" => 48,
@@ -686,7 +691,9 @@ module OnnxExportTestHelper
     configs.merge!(JSON.parse(File.read(path)))
   end.except("llama", "qwen2", "qwen3").freeze
 
-  HYBRID_CONFIGS = JSON.parse(File.read(File.expand_path("../fixtures/qwen_hybrid.json", __dir__))).freeze
+  HYBRID_CONFIGS = %w[qwen_hybrid decoder_updates].each_with_object({}) do |name, configs|
+    configs.merge!(JSON.parse(File.read(File.expand_path("../fixtures/#{name}.json", __dir__))))
+  end.freeze
 
   def tiny_config_for(model_type)
     return HYBRID_CONFIGS.fetch(model_type) if HYBRID_CONFIGS.key?(model_type)
