@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 module MlxLm
   module Models
     module Gemma
@@ -18,6 +20,18 @@ module MlxLm
         def initialize(**kwargs)
           super
           @num_key_value_heads ||= @num_attention_heads
+        end
+      end
+
+      class RMSNorm < MLX::NN::Module
+        def initialize(dims, eps: 1e-5)
+          super()
+          self.weight = MLX::Core.ones([dims])
+          @eps = eps
+        end
+
+        def call(x)
+          MLX::Core.rms_norm(x, weight + 1.0, @eps)
         end
       end
 
@@ -85,8 +99,8 @@ module MlxLm
           super()
           self.self_attn = Attention.new(args)
           self.mlp = MLP.new(args)
-          self.input_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
-          self.post_attention_layernorm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
+          self.input_layernorm = RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
+          self.post_attention_layernorm = RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
         end
 
         def call(x, mask: nil, cache: nil)
@@ -103,7 +117,7 @@ module MlxLm
           @args = args
           self.embed_tokens = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
           self.layers = Array.new(args.num_hidden_layers) { TransformerBlock.new(args) }
-          self.norm = MLX::NN::RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
+          self.norm = RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
         end
 
         def call(inputs, cache: nil)
@@ -126,6 +140,7 @@ module MlxLm
         def initialize(args)
           super()
           @args = args
+          self.model_type = args.model_type
           self.model = GemmaModel.new(args)
           unless args.tie_word_embeddings
             self.lm_head = MLX::NN::Linear.new(args.hidden_size, args.vocab_size, bias: false)

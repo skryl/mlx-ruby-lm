@@ -1,8 +1,13 @@
-require_relative "deepseek"
+# frozen_string_literal: true
+
+require_relative "deepseek_v3"
 
 module MlxLm
   module Models
     module KimiK25
+      TextConfig = DeepseekV3::ModelArgs
+      LanguageModel = DeepseekV3::Model
+
       class ModelArgs < BaseModelArgs
         field :model_type, default: "kimi_k25"
         field :text_config, default: nil
@@ -17,16 +22,7 @@ module MlxLm
 
         def initialize(**kwargs)
           super
-          @text_config = _stringify_keys(@text_config || {})
-          @text_config["model_type"] ||= "deepseek"
-        end
-
-        private
-
-        def _stringify_keys(hash)
-          hash.each_with_object({}) do |(key, value), out|
-            out[key.to_s] = value
-          end
+          @text_config = TextConfig.from_dict(@text_config) if @text_config.is_a?(Hash)
         end
       end
 
@@ -42,13 +38,11 @@ module MlxLm
           super()
           @args = args
           self.model_type = args.model_type
-          self.language_model = DeepSeek::Model.new(
-            DeepSeek::ModelArgs.from_dict(args.text_config)
-          )
+          self.language_model = LanguageModel.new(args.text_config)
         end
 
         def call(inputs, cache: nil, input_embeddings: nil)
-          language_model.call(inputs, cache: cache)
+          language_model.call(inputs, cache: cache, input_embeddings: input_embeddings)
         end
 
         def sanitize(weights)
@@ -62,15 +56,12 @@ module MlxLm
             language_weights[normalized_key] = value
           end
 
-          sanitized_language = if language_model.respond_to?(:sanitize)
-            language_model.sanitize(language_weights)
-          else
-            language_weights
-          end
+          language_model.sanitize(language_weights).transform_keys { |key| "language_model.#{key}" }
+        end
 
-          sanitized_language.each_with_object({}) do |(key, value), out|
-            out["language_model.#{key}"] = value
-          end
+        def shard(group = nil)
+          language_model.shard(group)
+          self
         end
 
         def model
@@ -78,11 +69,11 @@ module MlxLm
         end
 
         def layers
-          model.layers
+          language_model.layers
         end
 
         def cast_predicate
-          lambda { |key| !key.include?("e_score_correction_bias") }
+          language_model.cast_predicate
         end
 
         private

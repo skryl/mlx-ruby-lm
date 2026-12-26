@@ -1,3 +1,8 @@
+# frozen_string_literal: true
+
+require_relative "activations"
+require_relative "cache"
+
 module MlxLm
   module Models
     module BaichuanM1
@@ -49,7 +54,7 @@ module MlxLm
 
           @scale = @head_dim**(-0.5)
 
-          self.w_pack = MLX::NN::Linear.new(
+          self.W_pack = MLX::NN::Linear.new(
             config.hidden_size,
             @hidden_size + 2 * @num_kv_heads * @head_dim,
             bias: false
@@ -74,7 +79,7 @@ module MlxLm
           mx = MLX::Core
           b, l, d = x.shape
 
-          proj = w_pack.call(x)
+          proj = self.W_pack.call(x)
           q, k, v = mx.split(proj, [d, d + @num_kv_heads * @head_dim], -1)
 
           q = q.reshape([b, l, @num_heads, @head_dim]).transpose([0, 2, 1, 3])
@@ -111,7 +116,7 @@ module MlxLm
             end
           end
 
-          out = Models.scaled_dot_product_attention(q, k, v, cache: cache, scale: @scale, mask: mask)
+          out = Models.scaled_dot_product_attention(q, k, v, cache: kv_cache, scale: @scale, mask: mask)
           out = out.transpose([0, 2, 1, 3]).reshape([b, l, @num_heads * @head_dim])
           o_proj.call(out)
         end
@@ -207,8 +212,8 @@ module MlxLm
           c_global = first_global_idx.nil? ? nil : layer_cache[first_global_idx][1]
           c_swa = first_swa_idx.nil? ? nil : layer_cache[first_swa_idx][1]
 
-          global_mask = _create_attention_mask(x, c_global)
-          swa_mask = _create_attention_mask(x, c_swa, window_size: @sliding_window)
+          global_mask = Models.create_attention_mask(x, c_global)
+          swa_mask = Models.create_attention_mask(x, c_swa, window_size: @sliding_window)
 
           layers.each_with_index do |layer, i|
             mask = @swa_layers.include?(i) ? swa_mask : global_mask
@@ -216,29 +221,6 @@ module MlxLm
           end
 
           norm.call(x)
-        end
-
-        private
-
-        def _create_attention_mask(x, cache = nil, window_size: nil)
-          n = x.shape[1]
-          return cache.make_mask(n, window_size: window_size) if cache && cache.respond_to?(:make_mask)
-          return nil if n == 1
-          return _create_causal_mask(n, window_size: window_size) if window_size && n > window_size
-
-          "causal"
-        end
-
-        def _create_causal_mask(n, offset: 0, window_size: nil)
-          mx = MLX::Core
-          rinds = mx.arange(0, offset + n, 1, mx.int32).reshape([1, offset + n])
-          linds = mx.arange(offset, offset + n, 1, mx.int32).reshape([n, 1])
-
-          mask = mx.greater_equal(linds, rinds)
-          if window_size
-            mask = mx.logical_and(mask, mx.less(linds, mx.add(rinds, window_size)))
-          end
-          mask
         end
       end
 
@@ -272,6 +254,7 @@ module MlxLm
 
         def sanitize(weights)
           mx = MLX::Core
+          weights = weights.transform_keys { |key| key.sub(".self_attn.w_pack.", ".self_attn.W_pack.") }
           is_quantized = weights.key?("lm_head.scales")
 
           if !is_quantized && weights.key?("lm_head.weight")

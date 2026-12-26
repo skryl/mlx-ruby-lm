@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 require_relative "cache"
 
 module MlxLm
@@ -36,10 +38,7 @@ module MlxLm
         end
 
         def call(x)
-          mx = MLX::Core
-          mean_sq = mx.mean(x * x, -1, keepdims: true)
-          norm = x * mx.rsqrt(mean_sq + @eps)
-          norm * (weight + 1.0)
+          MLX::Core.rms_norm(x, weight + 1.0, @eps)
         end
       end
 
@@ -309,6 +308,8 @@ module MlxLm
           block_types = ["recurrent"] if block_types.empty?
 
           self.embed_tokens = MLX::NN::Embedding.new(config.vocab_size, config.hidden_size)
+          # Upstream Griffin uses ResidualBlock's default temporal width
+          # of four even when a checkpoint config lists another conv1d_width.
           self.layers = Array.new(config.num_hidden_layers) do |i|
             ResidualBlock.new(
               width: config.hidden_size,
@@ -316,14 +317,13 @@ module MlxLm
               num_heads: config.num_attention_heads,
               attention_window_size: config.attention_window_size,
               temporal_block_type: block_types[i % block_types.length],
-              lru_width: nil,
-              conv1d_temporal_width: config.conv1d_width
+              lru_width: nil
             )
           end
           self.final_norm = RMSNorm.new(config.hidden_size, eps: config.rms_norm_eps)
 
           @window_size = config.attention_window_size
-          @swa_idx = block_types.index("attention") || 0
+          @swa_idx = block_types.index("attention")
         end
 
         def call(tokens, cache: nil)
@@ -331,49 +331,13 @@ module MlxLm
           x = x * Math.sqrt(x.shape[-1]) if @scale_by_sqrt_dim
 
           layer_cache = cache || [nil] * layers.length
-          mask = _create_attention_mask(x, layer_cache[@swa_idx], window_size: @window_size)
+          mask = Models.create_attention_mask(x, layer_cache[@swa_idx], window_size: @window_size) if @swa_idx
 
           layers.each_with_index do |block, i|
             x = block.call(x, mask: mask, cache: layer_cache[i])
           end
 
           final_norm.call(x)
-        end
-
-        private
-
-        def _create_attention_mask(h, cache = nil, window_size: nil)
-          n = h.shape[1]
-          if cache && cache.respond_to?(:make_mask)
-            return cache.make_mask(n, window_size: window_size)
-          end
-
-          if window_size
-            offset = 0
-            if cache
-              offset = cache.offset
-              if cache.instance_variable_defined?(:@max_size)
-                max_size = cache.instance_variable_get(:@max_size)
-                offset = [max_size - 1, offset].min if max_size && max_size > 0
-              end
-            end
-            return _create_causal_mask(n, offset: offset, window_size: window_size) if offset + n > window_size
-          end
-          return nil if n == 1
-
-          "causal"
-        end
-
-        def _create_causal_mask(n, offset: 0, window_size: nil)
-          mx = MLX::Core
-          rinds = mx.arange(0, offset + n, 1, mx.int32).reshape([1, offset + n])
-          linds = mx.arange(offset, offset + n, 1, mx.int32).reshape([n, 1])
-
-          mask = mx.greater_equal(linds, rinds)
-          if window_size
-            mask = mx.logical_and(mask, mx.less(linds, mx.add(rinds, window_size)))
-          end
-          mask
         end
       end
 

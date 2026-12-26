@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 module MlxLm
   module Models
     module Cohere
@@ -22,6 +24,18 @@ module MlxLm
         end
       end
 
+      class LayerNorm2D < MLX::NN::Module
+        def initialize(heads, dim, eps: 1e-5)
+          super()
+          self.weight = MLX::Core.zeros([heads, dim])
+          @eps = eps
+        end
+
+        def call(x)
+          weight * MLX::Core.layer_norm(x, nil, nil, @eps)
+        end
+      end
+
       class Attention < MLX::NN::Module
         def initialize(args)
           super()
@@ -37,14 +51,24 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: bias)
           self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: bias)
 
+          if args.use_qk_norm
+            self.q_norm = LayerNorm2D.new(@n_heads, @head_dim, eps: args.layer_norm_eps)
+            self.k_norm = LayerNorm2D.new(@n_kv_heads, @head_dim, eps: args.layer_norm_eps)
+          end
           self.rope = MLX::NN::RoPE.new(@head_dim, traditional: true, base: args.rope_theta)
         end
 
         def call(x, mask: nil, cache: nil)
           b, l, _d = x.shape
 
-          queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
-          keys = k_proj.call(x).reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
+          queries = q_proj.call(x).reshape(b, l, @n_heads, @head_dim)
+          keys = k_proj.call(x).reshape(b, l, @n_kv_heads, @head_dim)
+          if self[:q_norm]
+            queries = q_norm.call(queries)
+            keys = k_norm.call(keys)
+          end
+          queries = queries.swapaxes(1, 2)
+          keys = keys.swapaxes(1, 2)
           values = v_proj.call(x).reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
 
           if cache
@@ -81,7 +105,7 @@ module MlxLm
           self.self_attn = Attention.new(args)
           self.mlp = MLP.new(args.hidden_size, args.intermediate_size)
           self.input_layernorm = MLX::NN::LayerNorm.new(
-            args.hidden_size, eps: args.layer_norm_eps
+            args.hidden_size, eps: args.layer_norm_eps, bias: args.layer_norm_bias
           )
         end
 
@@ -101,7 +125,7 @@ module MlxLm
           self.embed_tokens = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
           self.layers = Array.new(args.num_hidden_layers) { TransformerBlock.new(args) }
           self.norm = MLX::NN::LayerNorm.new(
-            args.hidden_size, eps: args.layer_norm_eps
+            args.hidden_size, eps: args.layer_norm_eps, bias: args.layer_norm_bias
           )
         end
 
@@ -123,6 +147,7 @@ module MlxLm
         def initialize(args)
           super()
           @args = args
+          self.model_type = args.model_type
           self.model = CohereModel.new(args)
         end
 
