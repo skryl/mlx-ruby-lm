@@ -20,12 +20,18 @@ module MlxLm
       "xverse" => "llama",
       "gemma4_unified" => "gemma4",
       "deepseek_v41_text" => "deepseek_v41",
+      "apertus1p5_text" => "apertus",
     }.freeze
+
+    # Python main normalizes package names. Keep the public registry keys and
+    # distinct 0.32.2 classes for existing checkpoints such as Klear and Pixtral.
+    NORMALIZED_NAMES = REMAPPING.transform_keys { |name| name.downcase.tr("-", "_") }
 
     module_function
 
     def register(name, model_class, args_class)
       REGISTRY[name] = [model_class, args_class]
+      NORMALIZED_NAMES[name.downcase.tr("-", "_")] = name
     end
 
     def get_classes(config)
@@ -33,10 +39,13 @@ module MlxLm
       raise ArgumentError, "config.json missing 'model_type' field" unless model_type
 
       architectures = Array(config["architectures"] || config[:architectures])
-      canonical = if model_type == "bailing_hybrid" && architectures.include?("BailingMoeV3ForCausalLM")
+      lookup = model_type.to_s.downcase.tr("-", "_")
+      canonical = if lookup == "bailing_hybrid" && architectures.include?("BailingMoeV3ForCausalLM")
         "bailing_moe_v3"
+      elsif REGISTRY.key?(model_type)
+        model_type
       else
-        REMAPPING.fetch(model_type, model_type)
+        NORMALIZED_NAMES.fetch(lookup, lookup)
       end
 
       unless REGISTRY.key?(canonical)

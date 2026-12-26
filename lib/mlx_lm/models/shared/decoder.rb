@@ -96,7 +96,7 @@ module MlxLm
       class MixedDecoder < MLX::NN::Module
         attr_reader :args, :layer_types
 
-        def initialize(args, embedding: :embed_tokens, norm: MLX::NN::RMSNorm,
+        def initialize(args, embedding: :embed_tokens, norm: MLX::NN::RMSNorm, norm_name: :norm,
                        layer_types: args.layer_types, array_mask: false)
           super()
           @args = args
@@ -105,7 +105,8 @@ module MlxLm
           @embedding_name = embedding
           self[embedding] = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
           self.layers = Array.new(args.num_hidden_layers) { |i| yield i }
-          self.norm = norm.new(args.hidden_size, eps: args.rms_norm_eps)
+          @norm_name = norm_name
+          self[norm_name] = norm.new(args.hidden_size, eps: args.rms_norm_eps)
         end
 
         def embedding_layer
@@ -128,7 +129,7 @@ module MlxLm
               Models.create_attention_mask(h, c, return_array: @array_mask)
             when "sliding_attention"
               Models.create_attention_mask(h, c, window_size: @args.sliding_window)
-            when "linear_attention", "conv_mixer"
+            when "linear_attention", "conv_mixer", "conv"
               Models.create_ssm_mask(h, c)
             else
               raise ArgumentError, "Unsupported layer type #{type.inspect}"
@@ -137,7 +138,7 @@ module MlxLm
           layers.each_with_index do |layer, i|
             h = layer.call(h, mask: masks[@layer_types[i]], cache: cache&.[](i))
           end
-          norm.call(h)
+          self[@norm_name].call(h)
         end
       end
 
@@ -170,6 +171,7 @@ module MlxLm
             when "sliding_attention" then RotatingKVCache.new(max_size: @args.sliding_window)
             when "linear_attention" then ArraysCache.new(4)
             when "conv_mixer" then ArraysCache.new(2)
+            when "conv" then ArraysCache.new(1)
             end
           end
         end
