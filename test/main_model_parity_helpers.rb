@@ -7,7 +7,7 @@ require "tmpdir"
 module MainModelParityHelpers
   include ParityTestHelpers
 
-  # New architectures on Python main, captured separately from the 0.32.2
+  # Architectures and variants on Python main, captured separately from the 0.32.2
   # reference used by the rest of the suite. See fixtures/main_models/generate.py.
   MAIN_FIXTURES = File.expand_path("fixtures/main_models", __dir__)
 
@@ -17,13 +17,22 @@ module MainModelParityHelpers
     JSON.parse(File.read(File.join(MAIN_FIXTURES, "#{name}.json")))
   end
 
-  def assert_main_reference(name)
+  def assert_main_reference(name, raw_checkpoint: false, checkpoint: name)
     reference = JSON.parse(File.read(File.join(MAIN_FIXTURES, "#{name}.reference.json")))
     assert_equal ModelCoverage::MAIN_SHA, reference.fetch("upstream")
     config = main_model_config(name)
-    model_class, args_class = MlxLm::Models.get_classes(config)
-    model = model_class.new(args_class.from_dict(config))
-    model.load_weights(File.join(MAIN_FIXTURES, "#{name}.safetensors"), strict: true)
+    path = File.join(MAIN_FIXTURES, "#{checkpoint}.safetensors")
+    if raw_checkpoint
+      model, config = Dir.mktmpdir do |dir|
+        File.write(File.join(dir, "config.json"), JSON.generate(config))
+        FileUtils.cp(path, File.join(dir, "model.safetensors"))
+        MlxLm::LoadUtils.load_model(dir, strict: true)
+      end
+    else
+      model_class, args_class = MlxLm::Models.get_classes(config)
+      model = model_class.new(args_class.from_dict(config))
+      model.load_weights(path, strict: true)
+    end
     model.eval
     tokens = MLX::Core.array(reference.fetch("tokens"), dtype: MLX::Core.int32)
     check = lambda do |phase, logits|

@@ -51,9 +51,10 @@ module MlxLm
 
         def call(x)
           mx = MLX::Core
-          logits = gate.call(x).astype(mx.float32)
+          bias = self[:e_score_correction_bias]
+          logits = bias ? gate.call(x.astype(mx.float32)) : gate.call(x).astype(mx.float32)
           scores = @gate_act == "sigmoid" ? mx.sigmoid(logits) : mx.softmax(logits, axis: -1)
-          indices, weights = Shared::Experts.select(scores, @top_k)
+          indices, weights = Shared::Experts.select(scores, @top_k, bias: bias)
           weights = weights / mx.maximum(weights.sum(axis: -1, keepdims: true), 1e-12)
           routed = switch_mlp.call(x, indices)
           out = (routed * mx.expand_dims(weights, -1)).sum(-2).astype(routed.dtype)
@@ -89,7 +90,6 @@ module MlxLm
           "mtp_linear_proj.",
           "mtp_hidden_norm.",
           "mtp_emb_norm.",
-          "e_score_correction_bias",
         ].freeze
 
         EXPERT_PROJ_NAMES = %w[gate_proj down_proj up_proj].freeze
@@ -100,7 +100,8 @@ module MlxLm
 
         def sanitize(weights)
           result = weights.reject do |key, _|
-            REMOVE_PATTERNS.any? { |pattern| key.include?(pattern) }
+            REMOVE_PATTERNS.any? { |pattern| key.include?(pattern) } ||
+              key.match?(/\Amodel\.layers\.\d+\.e_score_correction_bias\z/)
           end
 
           count = args.moe_num_experts.to_i
@@ -108,6 +109,14 @@ module MlxLm
 
           args.num_hidden_layers.times do |index|
             prefix = "model.layers.#{index}.mlp"
+            # The original MLX-LM checkpoints have no correction parameter.
+            # Materialize it only when provided by a routed layer's checkpoint.
+            name = "#{prefix}.e_score_correction_bias"
+            bias = result.delete("#{prefix}.moe_statics.e_score_correction_bias") || result[name]
+            if bias && layers[index].mlp.is_a?(MoeMLP)
+              layers[index].mlp.e_score_correction_bias = MLX::Core.zeros([count])
+              result[name] = bias.ndim == 2 ? MLX::Core.squeeze(bias, 0) : bias
+            end
             EXPERT_PROJ_NAMES.each do |projection|
               %w[weight bias scales biases].each do |suffix|
                 leaf = "#{projection}.#{suffix}"
@@ -121,6 +130,10 @@ module MlxLm
             end
           end
           result
+        end
+
+        def cast_predicate
+          ->(key) { !key.include?("e_score_correction_bias") && !key.end_with?("mlp.gate.weight") }
         end
       end
 

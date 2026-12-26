@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module Gemma
@@ -13,6 +15,8 @@ module MlxLm
         field :vocab_size, default: 256000
         field :rms_norm_eps, default: 1e-6
         field :rope_theta, default: 10000.0
+        field :max_position_embeddings, default: 8192
+        field :rope_scaling, default: nil
         field :rope_traditional, default: false
         field :head_dim, default: 256
         field :tie_word_embeddings, default: true
@@ -49,10 +53,9 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: false)
           self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: false)
 
-          self.rope = MLX::NN::RoPE.new(
-            @head_dim,
-            traditional: args.rope_traditional,
-            base: args.rope_theta
+          self.rope = Models.initialize_rope(
+            @head_dim, args.rope_theta, args.rope_traditional,
+            args.rope_scaling, max_position_embeddings: args.max_position_embeddings
           )
         end
 

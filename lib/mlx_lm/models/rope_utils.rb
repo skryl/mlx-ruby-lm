@@ -136,7 +136,8 @@ module MlxLm
         beta_fast: 32,
         beta_slow: 1,
         mscale: 1,
-        mscale_all_dim: 0
+        mscale_all_dim: 0,
+        truncate: true
       )
         super()
         mx = MLX::Core
@@ -155,7 +156,8 @@ module MlxLm
           base,
           original_max_position_embeddings,
           beta_fast,
-          beta_slow
+          beta_slow,
+          truncate
         )
 
         freq_mask = mx.subtract(1.0, yarn_linear_ramp_mask(low, high, dims / 2))
@@ -190,9 +192,10 @@ module MlxLm
           (2 * Math.log(base))
       end
 
-      def yarn_find_correction_range(dims, base, original_max_position_embeddings, beta_fast, beta_slow)
-        low = yarn_find_correction_dim(dims, base, original_max_position_embeddings, beta_fast).floor
-        high = yarn_find_correction_dim(dims, base, original_max_position_embeddings, beta_slow).ceil
+      def yarn_find_correction_range(dims, base, original_max_position_embeddings, beta_fast, beta_slow, truncate)
+        low = yarn_find_correction_dim(dims, base, original_max_position_embeddings, beta_fast)
+        high = yarn_find_correction_dim(dims, base, original_max_position_embeddings, beta_slow)
+        low, high = low.floor, high.ceil if truncate
         [
           [low, 0].max,
           [high, dims - 1].min,
@@ -318,6 +321,7 @@ module MlxLm
           beta_slow
           mscale
           mscale_all_dim
+          truncate
         ].each do |key|
           value = rope_config_value(scaling_config, key)
           rope_kwargs[key.to_sym] = value unless value.nil?

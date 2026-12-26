@@ -1,0 +1,13 @@
+{
+  "model_type": "mistral3",
+  "tie_word_embeddings": true,
+  "text_config": {
+    "model_type": "mistral",
+    "vocab_size": 32,
+    "hidden_size": 32,
+    "intermediate_size": 32,
+    "num_hidden_layers": 1,
+    "head_dim": 8,
+    "num_attention_heads": 16
+  }
+}

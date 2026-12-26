@@ -1,3 +1,5 @@
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module Phi
@@ -13,6 +15,7 @@ module MlxLm
         field :intermediate_size, default: 10_240
         field :layer_norm_eps, default: 1e-5
         field :rope_theta, default: 10_000.0
+        field :rope_scaling, default: nil
 
         def initialize(**kwargs)
           super
@@ -39,10 +42,9 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(@hidden_size, @num_key_value_heads * @head_dim, bias: true)
           self.dense = MLX::NN::Linear.new(@num_heads * @head_dim, @hidden_size, bias: true)
 
-          self.rope = MLX::NN::RoPE.new(
-            (args.partial_rotary_factor * @head_dim).to_i,
-            traditional: false,
-            base: args.rope_theta
+          self.rope = Models.initialize_rope(
+            (args.partial_rotary_factor * @head_dim).to_i, args.rope_theta, false,
+            args.rope_scaling, max_position_embeddings: args.max_position_embeddings
           )
         end
 

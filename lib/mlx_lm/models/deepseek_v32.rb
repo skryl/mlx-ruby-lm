@@ -43,6 +43,8 @@ module MlxLm
         field :rope_scaling, default: nil
         field :attention_bias, default: false
         field :indexer_rope_interleave, default: false
+
+        def shared_indexer?(_layer_idx) = false
       end
 
       class Indexer < MLX::NN::Module
@@ -85,16 +87,17 @@ module MlxLm
       end
 
       class DeepseekV32Attention < Shared::LatentAttention
-        def initialize(args)
+        def initialize(args, shared_indexer: false)
           super(args, eps: 1e-6, bias: args.attention_bias, scaling: args.rope_scaling, traditional: true)
-          self.indexer = Indexer.new(args)
+          self.indexer = Indexer.new(args) unless shared_indexer
         end
 
-        def call(x, mask: nil, cache: nil)
+        def call(x, mask: nil, cache: nil, previous_indices: nil)
           kv_cache = cache&.[](0)
           index_cache = cache&.[](1)
           super(x, mask: mask, cache: kv_cache) do |qr, latent, k_pe|
-            indices = indexer.call(x, qr, mask: mask, cache: index_cache)
+            indices = self[:indexer] ? indexer.call(x, qr, mask: mask, cache: index_cache) : previous_indices
+            yield indices if block_given?
             # Even short contexts that skip sparse selection must evaluate
             # the indexer's key updates for subsequent decode steps.
             latent = MLX::Core.depends(latent, [index_cache.keys, index_cache.values]) if index_cache
@@ -193,7 +196,15 @@ module MlxLm
           routed = args.n_routed_experts && layer_idx >= args.first_k_dense_replace &&
                    (layer_idx % args.moe_layer_freq).zero?
           mlp = routed ? DeepseekV32MoE.new(args) : DeepseekV32MLP.new(args)
-          super(args, DeepseekV32Attention.new(args), mlp)
+          super(args, DeepseekV32Attention.new(args, shared_indexer: args.shared_indexer?(layer_idx)), mlp)
+        end
+
+        def call(x, mask: nil, cache: nil, previous_indices: nil, &block)
+          r = self_attn.call(
+            input_layernorm.call(x), mask: mask, cache: cache, previous_indices: previous_indices, &block
+          )
+          h = x + r
+          h + mlp.call(post_attention_layernorm.call(h))
         end
       end
 
@@ -211,8 +222,13 @@ module MlxLm
           h = input_embeddings || embed_tokens.call(inputs)
           mask = Models.create_attention_mask(h, cache&.first&.[](0), return_array: true)
           h = receive_hidden(h)
+          # GLM-5.2 reuses the previous selection within this forward pass.
+          # Keep it local so batched requests cannot reuse stale indices.
+          indices = nil
           pipeline_layers.each_with_index do |layer, i|
-            h = layer.call(h, mask: mask, cache: cache&.[](i))
+            h = layer.call(h, mask: mask, cache: cache&.[](i), previous_indices: indices) do |next_ids|
+              indices = next_ids
+            end
           end
           norm.call(send_hidden(h, cache&.last&.[](0)))
         end
@@ -272,7 +288,9 @@ module MlxLm
         end
 
         def make_cache
-          layers.map { CacheList.new(KVCache.new, KVCache.new) }
+          layers.map do |layer|
+            layer.self_attn[:indexer] ? CacheList.new(KVCache.new, KVCache.new) : CacheList.new(KVCache.new)
+          end
         end
       end
 

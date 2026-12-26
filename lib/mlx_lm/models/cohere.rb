@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module Cohere
@@ -12,6 +14,8 @@ module MlxLm
         field :intermediate_size, default: 22528
         field :vocab_size, default: 256000
         field :rope_theta, default: 8000000.0
+        field :max_position_embeddings, default: 8192
+        field :rope_scaling, default: nil
         field :layer_norm_eps, default: 1e-5
         field :logit_scale, default: 0.0625
         field :attention_bias, default: false
@@ -55,7 +59,10 @@ module MlxLm
             self.q_norm = LayerNorm2D.new(@n_heads, @head_dim, eps: args.layer_norm_eps)
             self.k_norm = LayerNorm2D.new(@n_kv_heads, @head_dim, eps: args.layer_norm_eps)
           end
-          self.rope = MLX::NN::RoPE.new(@head_dim, traditional: true, base: args.rope_theta)
+          self.rope = Models.initialize_rope(
+            @head_dim, args.rope_theta, true,
+            args.rope_scaling, max_position_embeddings: args.max_position_embeddings
+          )
         end
 
         def call(x, mask: nil, cache: nil)

@@ -1,3 +1,5 @@
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module Starcoder2
@@ -11,6 +13,8 @@ module MlxLm
         field :vocab_size, default: 49152
         field :norm_epsilon, default: 1e-5
         field :rope_theta, default: 100000.0
+        field :max_position_embeddings, default: 4096
+        field :rope_scaling, default: nil
         field :rope_traditional, default: false
         field :tie_word_embeddings, default: true
         field :head_dim, default: nil
@@ -37,10 +41,9 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: true)
           self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: true)
 
-          self.rope = MLX::NN::RoPE.new(
-            @head_dim,
-            traditional: args.rope_traditional,
-            base: args.rope_theta
+          self.rope = Models.initialize_rope(
+            @head_dim, args.rope_theta, args.rope_traditional,
+            args.rope_scaling, max_position_embeddings: args.max_position_embeddings
           )
         end
 

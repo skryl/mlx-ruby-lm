@@ -8,13 +8,29 @@ module MlxLm
   module Models
     module Mistral3
       class ModelArgs < BaseModelArgs
+        # Transformers omits default values when saving Mistral text configs.
+        MISTRAL_DEFAULTS = {
+          "vocab_size" => 32_000, "hidden_size" => 4096, "intermediate_size" => 14_336,
+          "num_hidden_layers" => 32, "num_attention_heads" => 32, "num_key_value_heads" => 8,
+          "max_position_embeddings" => 131_072, "rms_norm_eps" => 1e-6
+        }.freeze
+
         field :model_type, default: "mistral3"
         field :text_config, default: nil
+        field :tie_word_embeddings, default: false
 
         def initialize(**kwargs)
           super
-          @text_config = (@text_config || {}).dup
-          @text_config["tie_word_embeddings"] = false unless @text_config.key?("tie_word_embeddings")
+          @text_config = {"tie_word_embeddings" => @tie_word_embeddings}.merge(@text_config || {})
+          return unless @text_config["model_type"] == "mistral"
+
+          # Small 0.32.2 configs can specify fewer than eight query heads
+          # and omit KV heads for ordinary multi-head attention.
+          heads = @text_config["num_attention_heads"]
+          if heads && !(heads % MISTRAL_DEFAULTS.fetch("num_key_value_heads")).zero?
+            @text_config["num_key_value_heads"] ||= heads
+          end
+          @text_config = MISTRAL_DEFAULTS.merge(@text_config)
         end
       end
 
@@ -54,6 +70,13 @@ module MlxLm
 
         def layers
           language_model.layers
+        end
+
+        def model = language_model.model
+
+        def shard(group = nil)
+          language_model.shard(group)
+          self
         end
       end
 

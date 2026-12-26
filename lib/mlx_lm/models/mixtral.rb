@@ -3,6 +3,7 @@
 require_relative "../model_args"
 require_relative "../models"
 require_relative "base"
+require_relative "rope_utils"
 require_relative "shared/experts"
 
 module MlxLm
@@ -18,6 +19,7 @@ module MlxLm
         field :vocab_size, default: 32000
         field :rms_norm_eps, default: 1e-5
         field :rope_theta, default: 1e6
+        field :max_position_embeddings, default: 131_072
         field :rope_traditional, default: false
         field :rope_scaling, default: nil
         field :num_local_experts, default: 8
@@ -44,10 +46,9 @@ module MlxLm
           self.v_proj = MLX::NN::Linear.new(dim, @n_kv_heads * @head_dim, bias: false)
           self.o_proj = MLX::NN::Linear.new(@n_heads * @head_dim, dim, bias: false)
 
-          self.rope = MLX::NN::RoPE.new(
-            @head_dim,
-            traditional: args.rope_traditional,
-            base: args.rope_theta
+          self.rope = Models.initialize_rope(
+            @head_dim, args.rope_theta, args.rope_traditional,
+            args.rope_scaling, max_position_embeddings: args.max_position_embeddings
           )
         end
 

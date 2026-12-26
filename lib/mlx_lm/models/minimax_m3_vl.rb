@@ -347,12 +347,28 @@ module MlxLm
         def sanitize(weights)
           mx = MLX::Core
           config = args.text_config
-          result = weights.reject { |k, _| k.start_with?("vision_tower.", "multi_modal_projector.", "patch_merge_mlp.") }
+          result = {}
+          weights.each do |key, value|
+            next if key.delete_prefix("model.").start_with?("vision_tower.", "multi_modal_projector.", "patch_merge_mlp.")
+
+            key = key.sub(/\Amodel\.language_model\./, "language_model.model.")
+            key = "language_model.#{key}" if key.start_with?("lm_head.")
+            result[key] = value
+          end
           result.delete("language_model.lm_head.weight") if config.tie_word_embeddings
           result.keys.grep(/\.weight_scale_inv\z/).each do |key|
             base = key.delete_suffix(".weight_scale_inv")
             result["#{base}.scales"] = result.delete(key)
             result["#{base}.weight"] = result.fetch("#{base}.weight").view(mx.uint32)
+          end
+          # Compressed-tensors divides the product by G. NVFP4 in MLX
+          # multiplies it by global_scale / (6 * 448).
+          result.keys.grep(/\.weight_packed\z/).each do |key|
+            base = key.delete_suffix(".weight_packed")
+            result["#{base}.weight"] = result.delete(key).view(mx.uint32)
+            result["#{base}.scales"] = result.delete("#{base}.weight_scale")
+            result["#{base}.global_scale"] = 2688.0 / result.delete("#{base}.weight_global_scale")
+            result.delete("#{base}.input_global_scale")
           end
           config.num_hidden_layers.times do |i|
             prefix = "language_model.model.layers.#{i}"
@@ -369,7 +385,8 @@ module MlxLm
             if result.key?("#{moe}.experts.0.w1.weight")
               Shared::Experts.stack!(
                 result, moe, config.num_local_experts,
-                projections: {"w1" => "gate_proj", "w2" => "down_proj", "w3" => "up_proj"}
+                projections: {"w1" => "gate_proj", "w2" => "down_proj", "w3" => "up_proj"},
+                suffixes: %w[weight scales biases global_scale]
               )
             end
           end
@@ -393,7 +410,7 @@ module MlxLm
         end
 
         def cast_predicate
-          ->(key) { !key.include?("e_score_correction_bias") }
+          ->(key) { !key.include?("e_score_correction_bias") && !key.include?("block_sparse_moe.gate.") }
         end
 
         def quant_predicate

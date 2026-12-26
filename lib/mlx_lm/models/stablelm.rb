@@ -1,3 +1,5 @@
+require_relative "rope_utils"
+
 module MlxLm
   module Models
     module StableLM
@@ -10,6 +12,8 @@ module MlxLm
         field :intermediate_size, default: 5632
         field :vocab_size, default: 50304
         field :rope_theta, default: 10000.0
+        field :max_position_embeddings, default: 4096
+        field :rope_scaling, default: nil
         field :use_qkv_bias, default: false
         field :partial_rotary_factor, default: 0.25
         field :layer_norm_eps, default: 1e-5
@@ -39,10 +43,9 @@ module MlxLm
 
           # Partial rotary: only apply RoPE to a fraction of head_dim
           rope_dim = (args.partial_rotary_factor * @head_dim).to_i
-          self.rope = MLX::NN::RoPE.new(
-            rope_dim,
-            traditional: false,
-            base: args.rope_theta
+          self.rope = Models.initialize_rope(
+            rope_dim, args.rope_theta, false,
+            args.rope_scaling, max_position_embeddings: args.max_position_embeddings
           )
         end
 

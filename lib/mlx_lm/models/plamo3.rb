@@ -2,6 +2,7 @@
 
 require_relative "cache"
 require_relative "activations"
+require_relative "rope_utils"
 
 module MlxLm
   module Models
@@ -12,6 +13,7 @@ module MlxLm
         field :num_hidden_layers, default: 32
         field :rms_norm_eps, default: 1e-6
         field :tie_word_embeddings, default: true
+        field :scale_embedding, default: false
         field :num_attention_heads, default: 32
         field :num_key_value_heads, default: 4
         field :head_dim, default: 128
@@ -21,6 +23,8 @@ module MlxLm
         field :sliding_window_pattern, default: 8
         field :rope_theta, default: 1_000_000
         field :rope_local_theta, default: 10_000
+        field :rope_scaling_factor, default: nil
+        field :initial_context_length, default: nil
         field :intermediate_size, default: 13_312
         field :vocab_size, default: 32_000
         field :image_token_id, default: nil
@@ -31,7 +35,15 @@ module MlxLm
         def initialize(**kwargs)
           super
           @window_size = @sliding_window if @sliding_window
+          if scaled_rope? && @initial_context_length.nil?
+            raise ArgumentError, "Scaled RoPE requires initial_context_length"
+          end
         end
+
+        def scaled_rope? = !@rope_scaling_factor.nil? && @rope_scaling_factor != 1
+
+        # Older checkpoints count only the tokens preceding the current one.
+        def attention_window_size = @rope_scaling_factor.nil? ? @window_size + 1 : @window_size
       end
 
       def self.is_full_attention(args, layer_idx)
@@ -69,7 +81,15 @@ module MlxLm
           self.k_norm = RMSNorm.new(@dim, eps: args.rms_norm_eps)
           @full_attn = Plamo3.is_full_attention(args, index)
           base = @full_attn ? args.rope_theta : args.rope_local_theta
-          self.rope = MLX::NN::RoPE.new(@dim, traditional: false, base: base)
+          scaling = if @full_attn && args.scaled_rope?
+            {
+              "rope_type" => "yarn", "factor" => args.rope_scaling_factor,
+              "original_max_position_embeddings" => args.initial_context_length, "truncate" => false
+            }
+          end
+          self.rope = Models.initialize_rope(
+            @dim, base, false, scaling, max_position_embeddings: args.max_position_embeddings
+          )
         end
 
         def call(x, mask: nil, cache: nil)
@@ -124,7 +144,7 @@ module MlxLm
       class Plamo3Decoder < MLX::NN::Module
         def initialize(args)
           super()
-          @window_size = args.window_size
+          @window_size = args.attention_window_size
           self.layers = Array.new(args.num_hidden_layers) { |i| Plamo3DecoderLayer.new(args, i) }
         end
 
@@ -132,7 +152,7 @@ module MlxLm
           masks = {}
           layers.each_with_index do |layer, i|
             c = cache&.[](i)
-            window = layer.full_attn ? nil : @window_size + 1
+            window = layer.full_attn ? nil : @window_size
             masks[window] = Models.create_attention_mask(x, c, window_size: window) unless masks.key?(window)
             x = layer.call(x, cache: c, mask: masks[window])
           end
@@ -144,12 +164,14 @@ module MlxLm
         def initialize(args)
           super()
           self.embed_tokens = MLX::NN::Embedding.new(args.vocab_size, args.hidden_size)
+          @embedding_scale = Math.sqrt(args.hidden_size) if args.scale_embedding
           self.layers = Plamo3Decoder.new(args)
           self.norm = RMSNorm.new(args.hidden_size, eps: args.rms_norm_eps)
         end
 
         def call(inputs, cache: nil, input_embeddings: nil)
           x = input_embeddings || embed_tokens.call(inputs)
+          x = x * @embedding_scale if @embedding_scale && !input_embeddings
           norm.call(layers.call(x, cache: cache))
         end
       end

@@ -115,6 +115,11 @@ module MlxLm
           mx.dequantize(layer.weight[i], layer.scales[i], nil, **options, global_scale: global[i])
         end
         mx.stack(experts)
+      elsif (scale = layer["output_scale"])
+        # A static FP8 scale multiplies the output of each row, in addition
+        # to the MXFP8 group scales stored with the packed weight.
+        weight = mx.dequantize(layer.weight, layer.scales, nil, **options, dtype: mx.float32)
+        weight * (scale.ndim == 1 ? mx.expand_dims(scale, -1) : scale)
       else
         mx.dequantize(layer.weight, layer.scales, layer["biases"], **options)
       end
@@ -144,7 +149,7 @@ module MlxLm
 
         prefix = path.empty? ? "" : "#{path}."
         packed["#{prefix}weight"] = layer.weight.size * 32 / layer.bits
-        %w[scales biases signs global_scale].each { |suffix| packed[prefix + suffix] = 0 }
+        %w[scales biases signs global_scale output_scale].each { |suffix| packed[prefix + suffix] = 0 }
       end
       MLX::Utils.tree_flatten(model.parameters).sum { |name, tensor| packed.fetch(name, tensor.size) }
     end
