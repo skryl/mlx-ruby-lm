@@ -39,6 +39,10 @@ bundle exec ruby benchmark/architectures.rb --models llama,qwen4_exp \
 # Full suite
 bundle exec ruby benchmark/architectures.rb --device cpu --profile --output tmp/forward-cpu.json
 bundle exec ruby benchmark/architectures.rb --device gpu --profile --output tmp/forward-metal.json
+
+# Wait for each forward pass separately
+bundle exec ruby benchmark/architectures.rb --device cpu --mode sync --profile --output tmp/sync-cpu.json
+bundle exec ruby benchmark/architectures.rb --device gpu --mode sync --profile --output tmp/sync-metal.json
 ```
 
 Use the GPU command on a Metal Mac. Both workers verify the requested device
@@ -187,8 +191,11 @@ the current token. Both intervals can overlap device execution.
 The [performance workflow](../.github/workflows/performance.yml) runs the
 architecture comparison on Linux CPU and macOS Metal. It also runs the
 three checkpoints on Metal. The `cpu_checkpoints` option includes the
-longer Linux generation run. `compare_release` repeats the measurements
-with checksum-verified published gems on the same runner. On a push to
-`perf/python-parity`, the head commit markers `[cpu checkpoints]` and
-`[compare release]` select those options. The uploaded JSON and
+longer Linux generation run. `compare_sync` adds a second architecture
+comparison that waits for each output before starting the next forward
+pass. `compare_release` repeats the selected measurements with
+checksum-verified published gems on the same runner. On a push to
+`perf/python-parity`, the head commit markers `[cpu checkpoints]`,
+`[compare sync]` and `[compare release]` select those options.
+The uploaded JSON and
 `environment.txt` record the device, revisions and individual trials.
