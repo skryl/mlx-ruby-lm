@@ -1,0 +1,33 @@
+name: Publish v0.33.0 to RubyGems
+on:
+  push:
+    branches: ['release/v0.33.0']
+    paths: ['.github/workflows/release.yml']
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    if: github.repository == 'skryl/mlx-ruby-lm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Retrieve and verify the public release
+        run: |
+          set -euo pipefail
+          mkdir dist
+          curl --fail --silent --show-error --location --retry 3 -o dist/mlx-ruby-lm-0.33.0.gem https://github.com/skryl/mlx-ruby-lm/releases/download/v0.33.0/mlx-ruby-lm-0.33.0.gem
+          echo 'f823e6fee04945f40cf8ec2ffb0d2056c29340c4ceb657428e3eb0e87e28d4fe  dist/mlx-ruby-lm-0.33.0.gem' | sha256sum --check -
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
+        with:
+          ruby-version: '4.0.1'
+      - name: Use the RubyGems publishing key or a trusted publisher
+        uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+        with:
+          api-token: ${{ secrets.RUBYGEMS_API_KEY || secrets.GEM_HOST_API_KEY }}
+      - name: Verify the matching MLX dependency is live on RubyGems
+        run: |
+          curl --fail --silent --show-error --retry 2 https://rubygems.org/api/v2/rubygems/mlx/versions/0.33.0.json -o mlx.json
+          test "$(jq -r '.sha' mlx.json)" = "e362039b61c74e08b434cec965607aff0cdc339944b6e3af59624a46af790f2d"
+      - name: Publish the verified source gem
+        run: gem push dist/mlx-ruby-lm-0.33.0.gem --host https://rubygems.org
