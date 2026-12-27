@@ -138,7 +138,7 @@ module MlxLm
           end
 
           def run(x, offset, params)
-            compiled(x).call(x, position(offset), *params)
+            cached_projection(x, position(offset), params)
           end
 
           private
@@ -175,7 +175,7 @@ module MlxLm
         def decode(x, mask, cache, before, after)
           q, k, v = @inputs.run(x, cache.offset, before)
           input = Models.update_and_attend(q, k, v, cache: cache, scale: @scale, mask: mask)
-          compiled(x).call(x, input, *after)
+          cached_projection(x, input, after)
         end
 
         def run(x, first, second, q_norm, k_norm, cache, layers)

@@ -232,6 +232,36 @@ class DenseDecoderFastPathTest < Minitest::Test
     end
   end
 
+  def test_post_attention_recording_failure_does_not_repeat_cache_write
+    layer = build_layer(Qwen3)
+    x = hidden(1, 1)
+    expected = MlxLm::KVCache.new
+    actual = MlxLm::KVCache.new
+    step = lambda do
+      assert_same_tensor reference_block(layer, x, nil, expected), layer.call(x, cache: actual)
+      assert_equal expected.offset, actual.offset
+      assert_same_tensor expected.keys, actual.keys
+      assert_same_tensor expected.values, actual.values
+    end
+    step.call
+    plan = layer.instance_variable_get(:@_decode_plan)
+    if plan && Models::Shared::Projections.const_get(:FUSED_REPLAY)
+      # Limit the injected recording failure to this layer's decode plan.
+      graph = plan.instance_variable_get(:@graph).dup
+      refute_nil graph.instance_variable_get(:@replay)
+      attempts = 0
+      graph.instance_variable_set(:@replay, lambda do |*|
+        attempts += 1
+        raise "[compile_graph] Unsupported primitive"
+      end)
+      plan.instance_variable_set(:@graph, graph)
+    end
+    step.call
+    layer.mlp.gate_proj.weight = layer.mlp.gate_proj.weight * 0.5
+    step.call
+    assert_equal 1, attempts if attempts
+  end
+
   def test_decode_plan_does_not_retain_traced_parameters_or_block_gradients
     layer = build_layer(Qwen3)
     x = hidden(1, 1)

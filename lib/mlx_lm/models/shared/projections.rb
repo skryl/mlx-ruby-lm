@@ -12,7 +12,9 @@ module MlxLm
       class Projections
         HEAD_AXES = [0, 2, 1, 3].freeze
         TRACES = GPUTraceCache.new
-        private_constant :TRACES
+        FUSED_REPLAY = MLX::Core::Fast.respond_to?(:compile_graph) &&
+          MLX::Core::Fast.method(:compile_graph).parameters.include?([:key, :fuse])
+        private_constant :TRACES, :FUSED_REPLAY
 
         class << self
           def gated_mlp(x, gate, up, down)
@@ -166,6 +168,23 @@ module MlxLm
           value = MLX::Core.array(offset, dtype: MLX::Core.int32)
           @position = [offset, value]
           value
+        end
+
+        # Replay only the pure projections on either side of a live cache.
+        # A recording failure retries this segment alone, never the KV write.
+        def cached_projection(x, input, params)
+          if FUSED_REPLAY && !@replay_failed && x.shape_at(0) == 1 && x.shape_at(1) == 1
+            begin
+              @replay ||= MLX::Core::Fast.compile_graph(method(:trace), fuse: true)
+              return @replay.call(x, input, *params)
+            rescue RuntimeError => error
+              raise unless error.message.start_with?("[compile_graph]")
+
+              @replay = nil
+              @replay_failed = true
+            end
+          end
+          compiled(x).call(x, input, *params)
         end
 
         # Retain one prompt size alongside the single-token graph. Prompt
