@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
-# Keep the worker alive for the entire run. Only the loop inside measure is timed.
+# Keep the worker alive across models. Only the loop inside measure is timed.
 # Resolve both Ruby libraries from the caller's Bundler, GEM_PATH or RUBYLIB.
+require "digest"
 require "json"
 require "mlx_lm"
 
@@ -17,12 +18,27 @@ class RubyForwards
     raise "MLX did not select #{name}" unless MX.is_available(device) && MX.default_device == device
     raise "MLX evaluation failed" unless MX.arange(4, stream: device).sum.item == 6
 
+    libraries = $LOADED_FEATURES.grep(%r{/(?:mlx(?:_lm)?\.rb|mlx/native\.(?:so|bundle))\z})
     {
       ruby: RUBY_DESCRIPTION, mlx: MLX::VERSION, mlx_lm: MlxLm::VERSION,
       device: name, device_info: MX.device_info(device),
       registry: MlxLm::Models::REGISTRY.keys.sort,
-      libraries: $LOADED_FEATURES.grep(%r{/(?:mlx(?:_lm)?\.rb|mlx/native\.(?:so|bundle))\z}),
+      libraries: libraries, cached_gem_sha256: cached_gem_hashes(libraries),
     }
+  end
+
+  # A source checkout may have no cached gem. Only associate a gem with a
+  # worker if the runtime actually resolved one of its libraries from there.
+  def cached_gem_hashes(libraries)
+    return {} unless defined?(Gem.loaded_specs)
+
+    %w[mlx mlx-ruby-lm].filter_map do |name|
+      spec = Gem.loaded_specs[name]
+      next unless spec && libraries.any? { |path| path.start_with?("#{spec.full_gem_path}/") }
+      next unless spec.respond_to?(:cache_file) && File.file?(spec.cache_file)
+
+      [spec.full_name, Digest::SHA256.file(spec.cache_file).hexdigest]
+    end.to_h
   end
 
   def prepare(request)

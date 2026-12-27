@@ -54,6 +54,8 @@ python3 test/fixtures/main_models/generate.py
 
 The inventory compares architecture filenames and aliases with the pinned Python submodule. Regenerate it using `bundle exec rake parity:inventory` after an intentional registry change. The ONNX report command builds tiny graphs in isolated CPU processes. `bundle exec rake "onnx:report[all]"` additionally runs all CPU tests and checks full export for every registered architecture. Compatibility reports describe graph operators for the fixture shapes. They cannot establish equivalence for every checkpoint or sequence length.
 
+For paired timing across the same miniature models, see [Compare model forward passes with Python](architecture-benchmarks.md).
+
 ## Compare ONNX Runtime with Ruby
 
 The optional `onnx:runtime` task checks the exported logits on CPU. Install the following Python packages in a virtual environment. They are separate from the normal Ruby runtime and CI dependencies.

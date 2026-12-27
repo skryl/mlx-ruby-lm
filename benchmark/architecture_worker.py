@@ -113,7 +113,7 @@ class PythonForwards:
             raise RuntimeError(f"Unexpected MLX LM import: {mlx_lm.__file__}")
 
     def prepare(self, request):
-        self.model = self.last = self.expected = self.batches = None
+        self.model = self.last = self.expected = self.final_expected = self.batches = None
         gc.collect()
         config = request["config"]
         self.model, notes = checkpoint(
@@ -132,6 +132,10 @@ class PythonForwards:
         if config["model_type"] == "phi3small":
             self.dummy = np.asarray(self.model._dummy_tokenizer_ids)
         self.last = self.expected
+        # Retain the baseline for the prompts in the final timed group. This
+        # catches accidental state reuse even if both loops make the same error.
+        tail = range(request["calls"] - len(self.batches[-1]), request["calls"])
+        self.final_expected = [self.expected[i % len(self.inputs)] for i in tail]
         return {"output_shape": output.shape, "dtype": str(output.dtype), "notes": notes}
 
     def groups(self, count):
@@ -155,6 +159,13 @@ class PythonForwards:
         max_error = 0.0
         for i, expected in enumerate(self.last):
             max_error = max(max_error, error(ruby[str(i)], expected, self.dummy))
+            if self.last is not self.expected:
+                baseline = self.final_expected[i]
+                max_error = max(
+                    max_error,
+                    error(expected, baseline, self.dummy),
+                    error(ruby[str(i)], baseline, self.dummy),
+                )
         if max_error > request["atol"]:
             raise ValueError(f"max absolute logit error {max_error} > {request['atol']}")
         return {"max_abs_error": max_error}

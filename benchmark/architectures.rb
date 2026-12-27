@@ -9,6 +9,7 @@ require "rbconfig"
 require "time"
 require "tmpdir"
 require_relative "../test/model_coverage"
+require_relative "architecture_metrics"
 
 # A measurement is a pair of completed workloads. Processes stay alive across
 # models, but only one runtime evaluates at a time. No work is timed by IPC.
@@ -16,59 +17,6 @@ module ArchitectureBenchmark
   RELEASE_SHA = "93e6d4a6447b3080861985947f0820e76fcb957d"
   PROMPTS = [[1, 3, 5, 7, 9, 11], [2, 4, 6, 8, 10, 12],
              [7, 3, 8, 4, 10, 5], [4, 10, 2, 8, 6, 1]].freeze
-
-  module Metrics
-    module_function
-
-    def percentile(values, fraction)
-      sorted = values.sort
-      index = (sorted.size - 1) * fraction
-      lo = sorted.fetch(index.floor)
-      lo + (sorted.fetch(index.ceil) - lo) * (index % 1)
-    end
-
-    def distribution(values)
-      {
-        mean: values.sum.fdiv(values.size),
-        geomean: Math.exp(values.sum { |x| Math.log(x) }.fdiv(values.size)),
-        min: values.min, p10: percentile(values, 0.1), median: percentile(values, 0.5),
-        p90: percentile(values, 0.9), max: values.max,
-      }
-    end
-
-    def measure(pairs, calls)
-      pairs.each do |pair|
-        unless %i[ruby_ns python_ns].all? { |key| pair.fetch(key).positive? }
-          raise ArgumentError, "nonpositive elapsed time"
-        end
-      end
-      ratios = pairs.map { |pair| pair.fetch(:python_ns).fdiv(pair.fetch(:ruby_ns)) }
-      {
-        ruby_ms: percentile(pairs.map { |p| p.fetch(:ruby_ns) }, 0.5) / (1e6 * calls),
-        python_ms: percentile(pairs.map { |p| p.fetch(:python_ns) }, 0.5) / (1e6 * calls),
-        speedup: percentile(ratios, 0.5),
-      }
-    end
-
-    def summary(rows)
-      counts = rows.map { |row| row.fetch(:status) }.tally
-      result = {
-        requested: rows.size, passed: counts.fetch("passed", 0),
-        failed: counts.fetch("failed", 0), pending: counts.fetch("pending", 0),
-      }
-      # Never present survivor-only averages as a complete suite.
-      return result if rows.empty? || result[:passed] != rows.size
-
-      speeds = rows.map { |row| row.fetch(:speedup) }
-      result.merge(
-        speedup: distribution(speeds),
-        ruby_over_python: distribution(speeds.map { |x| 1.0 / x }),
-        at_least_python: speeds.count { |x| x >= 1 },
-        ruby_ms: distribution(rows.map { |row| row.fetch(:ruby_ms) }),
-        python_ms: distribution(rows.map { |row| row.fetch(:python_ms) }),
-      )
-    end
-  end
 
   class Worker
     def initialize(language, options, *command)
@@ -119,7 +67,8 @@ module ArchitectureBenchmark
       @rows = selected.sort.map do |name|
         entry = entries.fetch(name)
         {
-          name: name, fixture: entry.fetch("fixture"), reference: entry.fetch("reference"),
+          name: name, family: Metrics.family(@configs.fetch(name)),
+          fixture: entry.fetch("fixture"), reference: entry.fetch("reference"),
           status: "pending", pairs: [],
         }
       end
@@ -129,7 +78,7 @@ module ArchitectureBenchmark
         settings: options.slice(:device, :mode, :group_size, :rounds, :calls, :warmup, :timeout),
         prompts: PROMPTS, environment: ENV.to_h.slice(
           "MLX_DISABLE_COMPILE", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
-          "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS", "RUBY_YJIT_ENABLE"
+          "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS", "RAYON_NUM_THREADS", "RUBY_YJIT_ENABLE"
         ),
         references: {}, models: @rows,
       }
@@ -147,7 +96,7 @@ module ArchitectureBenchmark
         end
       end
       @report[:elapsed_seconds] = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
-      save
+      save(final: true)
       summary = @report.fetch(:summary)
       puts "#{summary[:passed]}/#{summary[:requested]} models passed (#{@report[:scope]}). #{@output}"
       return false unless summary[:speedup]
@@ -155,6 +104,10 @@ module ArchitectureBenchmark
       stats = summary.fetch(:speedup)
       puts format("Ruby speedup (Python ms / Ruby ms): geomean %.4fx, mean %.4fx, median %.4fx",
                   stats[:geomean], stats[:mean], stats[:median])
+      if (interval = summary[:geomean_interval])
+        puts format("95%% paired bootstrap interval %.4fx to %.4fx. %d models at least as fast as Python.",
+                    interval[:low], interval[:high], summary[:at_least_python])
+      end
       true
     end
 
@@ -214,6 +167,10 @@ module ArchitectureBenchmark
       python = @workers[:python] = Worker.new("Python", @options, ENV.fetch("PYTHON_BIN", "python3"),
                                              "-B", File.join(__dir__, "architecture_worker.py"), source, kind)
       @report[:python] = python.request("info")
+      unless @report[:python][:device] == info[:device] &&
+             @report[:python].dig(:device_info, :device_name) == info.dig(:device_info, :device_name)
+        raise "Ruby and Python selected different devices"
+      end
       unless @report[:python][:mlx] == "0.33.0" && info[:mlx].start_with?("0.33.")
         raise "Expected Python MLX 0.33.0 and Ruby MLX 0.33.x"
       end
@@ -241,8 +198,9 @@ module ArchitectureBenchmark
       row[:initial_error] = python.request("check", logits: data[:logits], atol: row[:atol]).fetch(:max_abs_error)
 
       @workers.each_value { |worker| worker.request("warmup", warmup: @options.fetch(:warmup)) }
+      index = @rows.index(row)
       @options.fetch(:rounds).times do |round|
-        order = (@rows.index(row) + round).even? ? %i[ruby python] : %i[python ruby]
+        order = (index + round).even? ? %i[ruby python] : %i[python ruby]
         elapsed = order.to_h { |lang| [lang, @workers.fetch(lang).request("measure").fetch(:elapsed_ns)] }
         row[:pairs] << {first: order.first, ruby_ns: elapsed[:ruby], python_ns: elapsed[:python]}
       end
@@ -259,8 +217,8 @@ module ArchitectureBenchmark
       warn "#{row[:name]}: #{exception.message}"
     end
 
-    def save
-      @report[:summary] = Metrics.summary(@rows)
+    def save(final: false)
+      @report[:summary] = Metrics.summary(@rows, bootstrap: final)
       temp = "#{@output}.#{$$}.tmp"
       File.write(temp, JSON.pretty_generate(@report) + "\n")
       File.rename(temp, @output)
