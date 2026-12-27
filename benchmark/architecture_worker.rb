@@ -1,0 +1,94 @@
+# frozen_string_literal: true
+
+# Keep the worker alive for the entire run. Only the loop inside measure is timed.
+# Resolve both Ruby libraries from the caller's Bundler, GEM_PATH or RUBYLIB.
+require "json"
+require "mlx_lm"
+
+class RubyForwards
+  MX = MLX::Core
+
+  def info
+    raise "MLX native extension unavailable" unless MLX.native_available?
+
+    name = ENV.fetch("MLX_DEFAULT_DEVICE")
+    device = name == "gpu" ? MX.gpu : MX.cpu
+    raise "Metal unavailable" if name == "gpu" && !MX.metal_is_available
+    raise "MLX did not select #{name}" unless MX.is_available(device) && MX.default_device == device
+    raise "MLX evaluation failed" unless MX.arange(4, stream: device).sum.item == 6
+
+    {
+      ruby: RUBY_DESCRIPTION, mlx: MLX::VERSION, mlx_lm: MlxLm::VERSION,
+      device: name, device_info: MX.device_info(device),
+      registry: MlxLm::Models::REGISTRY.keys.sort,
+      libraries: $LOADED_FEATURES.grep(%r{/(?:mlx(?:_lm)?\.rb|mlx/native\.(?:so|bundle))\z}),
+    }
+  end
+
+  def prepare(request)
+    @model = @last = @batches = nil
+    GC.start
+    config = request.fetch("config")
+    klass, args = MlxLm::Models.get_classes(config)
+    @model = klass.new(args.from_dict(config))
+    @model.load_weights(request.fetch("checkpoint"), strict: true)
+    @model.eval
+    @inputs = request.fetch("prompts").map { |ids| MX.array([ids], dtype: MX.int32) }
+    MX.eval(*@inputs)
+    @group_size = request.fetch("group_size")
+    @batches = batches(request.fetch("calls"))
+    @last = @inputs.map { |input| @model.call(input) }
+    MX.eval(*@last)
+    save(request.fetch("logits"))
+  end
+
+  def batches(count)
+    @inputs.cycle.take(count).each_slice(@group_size).to_a
+  end
+
+  def measure(groups)
+    model = @model
+    outputs = nil
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+    groups.each do |group|
+      outputs = group.map { |input| model.call(input) }
+      MX.eval(*outputs)
+    end
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) - start
+    @last = outputs
+    {elapsed_ns: elapsed}
+  end
+
+  def save(path)
+    MX.save_safetensors(path, @last.each_with_index.to_h { |output, i| [i.to_s, output] })
+    {}
+  end
+
+  def execute(request)
+    case request.fetch("op")
+    when "info" then info
+    when "prepare" then prepare(request)
+    when "warmup" then measure(batches(request.fetch("warmup")))
+    when "measure" then measure(@batches)
+    when "save" then save(request.fetch("logits"))
+    else raise ArgumentError, "unknown request"
+    end
+  end
+end
+
+if $PROGRAM_NAME == __FILE__
+  # Keep diagnostics from model code off the JSON response stream.
+  channel = $stdout
+  $stdout = $stderr
+  worker = RubyForwards.new
+  $stdin.each_line do |line|
+    result = begin
+      worker.execute(JSON.parse(line))
+    rescue StandardError, NotImplementedError => e
+      warn e.full_message
+      {error: "#{e.class}: #{e.message}"}
+    end
+    channel.puts(JSON.generate(result))
+    channel.flush
+  end
+end

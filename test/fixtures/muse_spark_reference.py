@@ -8,10 +8,12 @@ import mlx.core as mx
 from mlx_lm.models import muse_spark
 
 
-def use_cpu_reference():
+def use_cpu_reference(kernels_path=None):
     # mlx-lm 0.32.2 invokes the custom kernels unconditionally. Its own
     # test_kernels.py gives the corresponding expressions for each operation.
-    refs = runpy.run_path(str(Path(__file__).resolve().parents[2] / "mlx-lm/tests/test_kernels.py"))
+    if kernels_path is None:
+        kernels_path = Path(__file__).resolve().parents[2] / "mlx-lm/tests/test_kernels.py"
+    refs = runpy.run_path(str(kernels_path))
     muse_spark.qk_norm = refs["_qk_norm_ref"]
     muse_spark.norm_add_norm = refs["_norm_add_norm_ref"]
 
