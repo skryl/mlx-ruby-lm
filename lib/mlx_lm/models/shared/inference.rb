@@ -190,9 +190,9 @@ module MlxLm
             return unless (@guard = MX.capture_guard(objects.keys))
 
             @weights = objects.keys.grep(MX::Array)
-            # Replay fixed tensor slots on either device. Metal benefits from
-            # kernel fusion. CPU keeps the native eager RoPE and RMSNorm ops.
-            fuse = device.type == :gpu && ENV["MLX_LM_FUSE_INFERENCE"] != "0"
+            # Keep short runs and shape changes cheap. Long-lived Metal
+            # workloads can opt into compiling fused kernels for this shape.
+            fuse = device.type == :gpu && ENV["MLX_LM_FUSE_INFERENCE"] == "1"
             graph = MX::Fast.compile_graph(method(:trace), fuse: fuse)
             result = graph.call(x, *@weights)
             @graph = graph

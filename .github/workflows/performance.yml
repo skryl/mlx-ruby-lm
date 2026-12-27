@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       compare_fusion:
-        description: Also measure Metal graph replay without whole-model fusion
+        description: Also measure Metal graph replay with whole-model fusion
         type: boolean
         default: false
       compare_sync:
@@ -152,13 +152,13 @@ jobs:
         run: |
           bundle exec ruby benchmark/architectures.rb --device "$DEVICE" --mode sync --profile \
             --output "tmp/timings/sync-architectures-$DEVICE.json"
-      - name: Compare startup and steady state without whole-model Metal fusion
+      - name: Compare startup and steady state with whole-model Metal fusion
         if: matrix.device == 'gpu' && (inputs.compare_fusion || contains(github.event.head_commit.message, '[compare fusion]'))
         env:
-          MLX_LM_FUSE_INFERENCE: '0'
+          MLX_LM_FUSE_INFERENCE: '1'
         run: |
           bundle exec ruby benchmark/architectures.rb --device gpu --profile \
-            --output tmp/timings/unfused-architectures-gpu.json
+            --output tmp/timings/fused-architectures-gpu.json
       - name: Compare real checkpoints on CPU
         if: matrix.device == 'cpu' && env.CPU_CHECKPOINTS == 'true'
         run: |

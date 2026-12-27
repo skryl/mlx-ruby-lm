@@ -52,9 +52,9 @@ class StatelessInferenceTest < Minitest::Test
     assert_nil active_graph
   end
 
-  def test_unfused_inference_replays_new_tokens_and_preserves_compilation_mode
+  def test_optional_metal_fusion_replays_new_tokens_and_preserves_compilation_mode
     original = ENV["MLX_LM_FUSE_INFERENCE"]
-    ENV["MLX_LM_FUSE_INFERENCE"] = "0"
+    ENV["MLX_LM_FUSE_INFERENCE"] = "1"
     generation = MX.compile_key(@input) if MX.respond_to?(:compile_key)
     warm
     graph = active_graph

@@ -145,8 +145,8 @@ Ruby can reuse the graph while passing live inputs and weights. To measure
 eager dispatch in both workers, start the command with
 `MLX_DISABLE_COMPILE=1`. Use the same setting for the complete comparison.
 
-On Metal, `MLX_LM_FUSE_INFERENCE=0` keeps stateless graph replay in the
-Ruby worker and skips fusion across the whole model. Compare both the
+On Metal, `MLX_LM_FUSE_INFERENCE=1` asks MLX to fuse operations across
+the whole stateless model before replay. Compare both the
 first group of calls and the repeated timings when evaluating this option.
 The workflow input `compare_fusion` or the push marker `[compare fusion]`
 adds a separate run with this setting to the Metal artifact.
