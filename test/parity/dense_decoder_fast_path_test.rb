@@ -295,6 +295,28 @@ class DenseDecoderFastPathTest < Minitest::Test
     assert_same_tensor reference_mlp(layer.mlp, x), layer.mlp.call(x)
   end
 
+  def test_class_level_forward_replacement_is_observed_after_warmup
+    x = hidden(1, 1)
+    { MLX::NN::Linear => 7, MLX::NN::QuantizedLinear => 7, MLX::NN::RMSNorm => 4,
+      MLX::NN::RoPE => 2, Qwen3::MLP => 1 }.each do |klass, expected|
+      layer = build_layer(Qwen3, quantized: klass == MLX::NN::QuantizedLinear)
+      cache = MlxLm::KVCache.new
+      5.times { MX.eval(layer.call(x, cache: cache)) }
+      original = klass.instance_method(:call)
+      calls = 0
+      begin
+        klass.define_method(:call) do |*args, **options|
+          calls += 1
+          original.bind_call(self, *args, **options)
+        end
+        MX.eval(layer.call(x, cache: cache))
+        assert_equal expected, calls, klass.name
+      ensure
+        klass.define_method(:call, original)
+      end
+    end
+  end
+
   def test_bias_mixed_quantization_and_other_activations
     layer = build_layer(Llama, attention_bias: true, mlp_bias: true)
     x = hidden(1, 1)

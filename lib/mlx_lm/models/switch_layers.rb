@@ -184,13 +184,16 @@ module MlxLm
           def call(x, indices, activation, gate, up, down)
             generation = Shared::GPUTraceCache.key(x)
             return unless generation && standard?(activation, SwiGLU)
+            return unless Shared::GPUTraceCache.original_call?(SwiGLU)
 
             if gate.instance_of?(QuantizedSwitchLinear)
+              return unless Shared::GPUTraceCache.original_call?(QuantizedSwitchLinear)
               group = gate.group_size
               bits = gate.bits
               return unless affine?(gate, group, bits) && affine?(up, group, bits) && affine?(down, group, bits)
-            elsif !(dense?(gate) && dense?(up) && dense?(down))
-              return
+            else
+              return unless Shared::GPUTraceCache.original_call?(SwitchLinear)
+              return unless dense?(gate) && dense?(up) && dense?(down)
             end
 
             graph = TRACES.fetch(generation, [group, bits]) { new(group, bits) }

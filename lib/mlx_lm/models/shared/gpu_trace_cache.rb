@@ -16,6 +16,13 @@ module MlxLm
             nil
           end
         end
+
+        # The owner of a method does not change when a class redefines it.
+        # Check each distinct kind of layer before replacing its calls with
+        # a trace, in addition to the per-instance override checks.
+        def self.original_call?(klass)
+          defined?(Inference) && Inference.original_forward?(klass)
+        end
       end
     end
   end

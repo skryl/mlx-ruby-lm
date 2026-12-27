@@ -80,6 +80,25 @@ class SwitchGluTest < Minitest::Test
     assert_close MX.array([[0.0, 0.0, 1.0, 1.0]]), grad
   end
 
+  def test_class_level_projection_replacement_after_warmup
+    layer = build
+    x, indices = inputs(1, 3)
+    MX.eval(layer.call(x, indices))
+    klass = Layers::SwitchLinear
+    original = klass.instance_method(:call)
+    calls = 0
+    begin
+      klass.define_method(:call) do |*args, **options|
+        calls += 1
+        original.bind_call(self, *args, **options)
+      end
+      MX.eval(layer.call(x, indices))
+      assert_equal 3, calls
+    ensure
+      klass.define_method(:call, original)
+    end
+  end
+
   def test_input_gradients
     layer = build
     x, indices = inputs(1, 5)

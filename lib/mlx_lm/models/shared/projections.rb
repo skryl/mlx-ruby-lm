@@ -25,7 +25,8 @@ module MlxLm
           end
 
           def standard_rotation?(rotation)
-            standard?(rotation, MLX::NN::RoPE) && rotation.respond_to?(:freqs) && rotation.freqs.nil?
+            standard?(rotation, MLX::NN::RoPE) && GPUTraceCache.original_call?(MLX::NN::RoPE) &&
+              rotation.respond_to?(:freqs) && rotation.freqs.nil?
           end
 
           # Without an output layer this returns Q, K and V for a cache or
@@ -35,6 +36,7 @@ module MlxLm
                             generation:, rotation: nil, offset: 0, output: nil, scale: nil, causal: false)
             if q_norm || k_norm
               return unless standard?(q_norm, MLX::NN::RMSNorm) && standard?(k_norm, MLX::NN::RMSNorm)
+              return unless GPUTraceCache.original_call?(MLX::NN::RMSNorm)
               return unless (eps = q_norm.eps) == k_norm.eps
             end
             rotary = [rotation.dims, rotation.traditional, rotation.base, rotation.scale] if rotation
@@ -72,6 +74,7 @@ module MlxLm
           end
 
           def compatible_group?(a, b, c, group_size, bits)
+            return false unless GPUTraceCache.original_call?(group_size ? MLX::NN::QuantizedLinear : MLX::NN::Linear)
             return false unless projection?(a, group_size, bits) && projection?(b, group_size, bits) &&
               projection?(c, group_size, bits)
 

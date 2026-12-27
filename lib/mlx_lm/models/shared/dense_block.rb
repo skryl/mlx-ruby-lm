@@ -31,10 +31,12 @@ module MlxLm
             return unless attention.instance_of?(attention_class) && attention.method(:call).owner == DenseAttention
             mlp = block.mlp
             return unless standard?(mlp, mlp_class)
+            return unless GPUTraceCache.original_call?(attention_class) && GPUTraceCache.original_call?(mlp_class)
 
             first = block.input_layernorm
             second = block.post_attention_layernorm
             return unless standard?(first, MLX::NN::RMSNorm) && standard?(second, MLX::NN::RMSNorm)
+            return unless GPUTraceCache.original_call?(MLX::NN::RMSNorm)
             return unless first.eps == second.eps
 
             rotation = attention.rope
