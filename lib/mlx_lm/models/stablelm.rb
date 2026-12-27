@@ -1,6 +1,6 @@
-require_relative "activations"
 require_relative "rope_utils"
 require_relative "shared/dense_attention"
+require_relative "shared/projections"
 
 module MlxLm
   module Models
@@ -63,7 +63,7 @@ module MlxLm
         end
 
         def call(x)
-          down_proj.call(Activations.swiglu(gate_proj.call(x), up_proj.call(x)))
+          Shared::Projections.gated_mlp(x, gate_proj, up_proj, down_proj)
         end
       end
 

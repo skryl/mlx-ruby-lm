@@ -1,3 +1,5 @@
+require_relative "shared/projections"
+
 module MlxLm
   module Models
     module YoutuLLM
@@ -142,7 +144,7 @@ module MlxLm
         end
 
         def call(x)
-          down_proj.call(Activations.swiglu(gate_proj.call(x), up_proj.call(x)))
+          Shared::Projections.gated_mlp(x, gate_proj, up_proj, down_proj)
         end
       end
 
