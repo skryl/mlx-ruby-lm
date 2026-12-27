@@ -1,0 +1,104 @@
+name: Install published v0.33.0.1 files on Apple silicon
+on:
+  push:
+    branches: ['release/v0.33.0.1']
+    paths: ['.github/workflows/verify-downloads.yml']
+permissions:
+  contents: read
+jobs:
+  install:
+    if: github.repository == 'skryl/mlx-ruby-lm'
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Retrieve RubyGems downloads without a source checkout
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          curl --fail --silent --show-error --location --retry 3 -o mlx-0.33.0.1.gem https://rubygems.org/downloads/mlx-0.33.0.1.gem
+          echo 'fae9a5c013efade60bbc132c12960550c4aa96dd521a38a451f67abe25b3f6bc  mlx-0.33.0.1.gem' | shasum -a 256 --check -
+          curl --fail --silent --show-error --location --retry 3 -o mlx-ruby-lm-0.33.0.1.gem https://rubygems.org/downloads/mlx-ruby-lm-0.33.0.1.gem
+          echo 'c1f8d4883b83e2626f0bf56d49d9f4b30d149daa807c0cc4f4a56502d30a0674  mlx-ruby-lm-0.33.0.1.gem' | shasum -a 256 --check -
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
+        with:
+          ruby-version: '4.0'
+      - name: Install both source gems and run a decoder on Metal
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '3'
+          MLX_DEFAULT_DEVICE: gpu
+        run: |
+          set -eo pipefail
+          xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
+          python -m pip install 'cmake>=3.25,<4' ninja
+          gem install --no-document ./mlx-0.33.0.1.gem
+          gem install --no-document ./mlx-ruby-lm-0.33.0.1.gem
+          test "$(mlx --version)" = "0.33.0.1"
+          test "$(mlx_lm --version)" = "0.33.0.1"
+          ruby - <<'RUBY'
+          require "mlx_lm"
+          mx = MLX::Core
+          raise unless mx.metal_is_available && mx.default_device == mx.gpu
+          p mx.device_info(mx.gpu)
+          raise unless MLX::VERSION == MlxLm::VERSION && MLX::VERSION == "0.33.0.1"
+          raise unless mx.__version__ == "0.33.0"
+          %w[mlx mlx-ruby-lm].each { |pkg| p [pkg, Gem.loaded_specs.fetch(pkg).full_name] }
+          d = mx.hypot(mx.array([3.0,5.0]),mx.array([4.0,12.0]))
+          raise unless d.to_a == [5.0,13.0]
+          mx.random_seed(37)
+          cfg = {"model_type"=>"llama","vocab_size"=>64,"hidden_size"=>64,
+            "intermediate_size"=>128,"num_hidden_layers"=>2,"num_attention_heads"=>4,
+            "num_key_value_heads"=>2,"tie_word_embeddings"=>true,
+            "max_position_embeddings"=>128,"rms_norm_eps"=>1e-6}
+          klass,args = MlxLm::Models.get_classes(cfg)
+          model = klass.new(args.from_dict(cfg)).eval
+          inputs = mx.array([[1,2,3,4]])
+          logits = model.call(inputs)
+          raise unless logits.shape==[1,4,64] && mx.all(mx.isfinite(logits)).item
+          MlxLm::LoadUtils.save("tiny",model,nil,cfg)
+          second = MlxLm::LoadUtils.load_model("tiny")
+          second = second.first if second.is_a?(Array)
+          alternate = mx.array([[4,3,2,1]])
+          expected = [logits, model.call(alternate)]
+          mx.eval(*expected)
+          raise if mx.array_equal(*expected)
+          10.times do |i|
+            GC.compact if i == 7
+            actual = second.call(i.even? ? inputs : alternate)
+            raise unless mx.allclose(actual,expected[i%2],atol:1e-5,rtol:1e-5)
+          end
+          plan = second.instance_variable_get(:@_inference_plan)
+          raise unless plan && plan.instance_variable_get(:@graph)
+          puts "Replayed the restored model on Metal with both prompts"
+          p ["Distances",d.to_a,"Restored decoder",logits.shape,"Next token",mx.argmax(logits[0,-1]).item]
+          RUBY
+      - name: Compare 99 generated token IDs with the Python benchmark on Metal
+        env:
+          MLX_DEFAULT_DEVICE: gpu
+          TOKENIZERS_PARALLELISM: 'false'
+        run: |
+          set -euo pipefail
+          curl --proto "=https" --fail --silent --show-error --location --retry 3 -o models.json "https://raw.githubusercontent.com/skryl/mlx-ruby-lm/07533f576e1d648e81f96b31ebce0b7beee16edd/benchmark/checkpoints/models.json"
+          echo '09cae144a46eb1123b7b34168ab39384da5249b0956f9e0e3198e3f53a859d57  models.json' | shasum -a 256 --check -
+          curl --proto "=https" --fail --silent --show-error --location --retry 3 -o get_models.py "https://raw.githubusercontent.com/skryl/mlx-ruby-lm/07533f576e1d648e81f96b31ebce0b7beee16edd/benchmark/checkpoints/get_models.py"
+          echo '74595f706f94db226cace75ea5f00805230b4741b497cbd64b93a52f4f71c42e  get_models.py' | shasum -a 256 --check -
+          python -I get_models.py checkpoints
+          ruby - <<'RUBY'
+          require "mlx_lm"
+          require "json"
+          mx = MLX::Core
+          raise unless mx.default_device == mx.gpu && mx.metal_is_available
+          ref = JSON.parse('{"SmolLM":[253,1578,288,5051,451,1096,284,1538,253,1341,288,7529,260,1450,2009,327,2498,253,1165,9741,288,971,5432,30,198,1229,198,44345,260,1450,2009,327,2498],"SmolLM2":[253,8149,338,6285,260,3301,288,5697,260,940,28,20947,260,3077,28,284,722,260,1844,288,1252,260,30169,655,288,2827,30,2,198,1,520,9531,198],"Qwen3":[304,264,15908,323,12344,1616,624,16141,1447,641,1973,311,10549,279,9104,821,11,279,1874,1265,1447,16,13,20513,821,504,279,9104,8056,1449,6556,11,2670]}')
+          manifest = JSON.parse(File.read("models.json"))
+          ref.each do |key, expected|
+            model, = MlxLm.load("checkpoints/" + key)
+            prompt = mx.array(manifest.fetch(key).fetch("prompt"), mx.int32)
+            actual = []
+            MlxLm::Generate.generate_step(prompt, model, max_tokens: expected.size).each { |id, _| actual << id }
+            mx.synchronize
+            raise "#{key} token mismatch #{actual.inspect}" unless actual == expected
+            puts "#{key} matched Python on all #{actual.size} token IDs"
+          end
+          RUBY
