@@ -1,4 +1,5 @@
 require_relative "activations"
+require_relative "shared/experts"
 
 module MlxLm
   module Models
@@ -144,11 +145,7 @@ module MlxLm
           gates = router.call(flat_x)
           gates = mx.softmax(gates.astype(mx.float32), -1)
 
-          inds = mx.stop_gradient(mx.argpartition(gates * -1.0, top_k - 1, -1))
-          take_ids = mx.array((0...top_k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
-          scores = mx.take_along_axis(gates, inds, -1)
-          scores = scores / mx.expand_dims(mx.sum(scores, -1), -1)
+          inds, scores = Shared::Experts.select(gates, top_k, normalize: true, epsilon: 0.0)
           scores = scores.astype(flat_x.dtype)
 
           # Keep routing and its gradients on the device. Converting scores to

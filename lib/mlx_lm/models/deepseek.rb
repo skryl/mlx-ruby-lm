@@ -1,5 +1,6 @@
 require_relative "shared/dense_attention"
 require_relative "shared/projections"
+require_relative "shared/experts"
 
 module MlxLm
   module Models
@@ -85,12 +86,7 @@ module MlxLm
           mx = MLX::Core
           gates = mx.matmul(x, mx.transpose(weight))
           scores = mx.softmax(gates.astype(mx.float32), -1).astype(gates.dtype)
-          k = @top_k
-          inds = mx.stop_gradient(mx.argpartition(scores * -1.0, k - 1, -1))
-          take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
-          scores = mx.take_along_axis(scores, inds, -1)
-          [inds, scores]
+          Shared::Experts.select(scores, @top_k)
         end
       end
 

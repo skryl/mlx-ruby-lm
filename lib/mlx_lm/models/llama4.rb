@@ -1,6 +1,6 @@
 require_relative "cache"
 require_relative "rope_utils"
-require_relative "switch_layers"
+require_relative "shared/experts"
 require_relative "shared/projections"
 
 module MlxLm
@@ -166,10 +166,7 @@ module MlxLm
           mx = MLX::Core
           logits = router.call(x)
 
-          indices = mx.argpartition(logits * -1.0, @top_k - 1, -1)
-          take_ids = mx.array((0...@top_k).to_a, dtype: mx.int32)
-          indices = mx.stop_gradient(mx.take(indices, take_ids, -1))
-          scores = mx.take_along_axis(logits, indices, -1)
+          indices, scores = Shared::Experts.select(logits, @top_k)
           scores = mx.sigmoid(scores.astype(mx.float32)).astype(x.dtype)
 
           out = mx.squeeze(experts.call(x * scores, indices), 2)

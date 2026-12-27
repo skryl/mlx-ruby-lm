@@ -1,4 +1,4 @@
-require_relative "switch_layers"
+require_relative "shared/experts"
 require_relative "shared/projections"
 
 module MlxLm
@@ -208,10 +208,7 @@ module MlxLm
           gates = mx.softmax(gates.astype(mx.float32), -1).astype(gates.dtype)
 
           k = [[@top_k, 1].max, @num_experts].min
-          inds = mx.stop_gradient(mx.argpartition(gates * -1.0, k - 1, -1))
-          take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
-          scores = mx.take_along_axis(gates, inds, -1)
+          inds, scores = Shared::Experts.select(gates, k)
 
           y = switch_mlp.call(x, inds)
           y = mx.sum(y * mx.expand_dims(scores.astype(mx.float32), -1), -2).astype(y.dtype)
