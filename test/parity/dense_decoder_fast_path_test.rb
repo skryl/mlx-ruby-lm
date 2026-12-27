@@ -85,7 +85,10 @@ class DenseDecoderFastPathTest < Minitest::Test
     mlp.up_proj = MLX::NN::QuantizedLinear.new(64, 128, bias: false, group_size: 32, bits: 8)
     assert_same_tensor reference_mlp(mlp, x), mlp.call(x)
 
-    mlp = Models::Shared::GatedMLP.new(64, 128, activation: :gelu)
+    mlp = Models::Shared::GatedMLP.new(64, 128)
+    assert_equal MLX::NN.method(:silu), mlp.activation
+    MX.eval(mlp.call(x))
+    mlp.activation = MLX::NN.method(:gelu)
     expected = mlp.down_proj.call(MLX::NN.gelu(mlp.gate_proj.call(x)) * mlp.up_proj.call(x))
     assert_same_tensor expected, mlp.call(x)
   end
@@ -120,6 +123,35 @@ class DenseDecoderFastPathTest < Minitest::Test
         MX.rms_norm(expected, layer.weight, 1e-6)
       end
       assert_same_tensor target, layer.call(x, gate)
+    end
+  end
+
+  def test_shared_attention_keeps_custom_normalization_and_output_hooks
+    calls = []
+    attention = Models::Shared::QKNormAttention.new(
+      Qwen3::ModelArgs.new(hidden_size: 64, num_attention_heads: 4, num_key_value_heads: 2, head_dim: 32)
+    )
+    attention.define_singleton_method(:normalize_qk) do |q, k|
+      calls << [:normalize, q.shape, k.shape]
+      [q * 0.5, k]
+    end
+    attention.define_singleton_method(:attend) do |q, k, v, mask, cache|
+      calls << [:attend, q.shape, k.shape, v.shape]
+      super(q, k, v, mask, cache)
+    end
+    attention.define_singleton_method(:gate_output) do |x, output|
+      calls << [:gate, x.shape, output.shape]
+      output * 0.25
+    end
+    [1, 5].each do |length|
+      calls.clear
+      y = attention.call(hidden(1, length))
+      assert_equal [1, length, 64], y.shape
+      assert_equal [
+        [:normalize, [1, length, 128], [1, length, 64]],
+        [:attend, [1, 4, length, 32], [1, 2, length, 32], [1, 2, length, 32]],
+        [:gate, [1, length, 64], [1, length, 4, 32]],
+      ], calls
     end
   end
 
