@@ -35,8 +35,10 @@ jobs:
           xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
           python -m pip install 'cmake>=3.25,<4' ninja mlx==0.33.0 mlx-lm==0.32.2
           python -m pip check
-          gem fetch mlx -v 0.33.0
-          gem fetch mlx-ruby-lm -v 0.33.0
+          cd "$(mktemp -d)"
+          gem fetch mlx -v 0.33.0 --clear-sources --source https://rubygems.org
+          gem fetch mlx-ruby-lm -v 0.33.0 --clear-sources --source https://rubygems.org
+          shasum -a 256 ./*.gem
           echo 'e362039b61c74e08b434cec965607aff0cdc339944b6e3af59624a46af790f2d  mlx-0.33.0.gem' | shasum -a 256 --check -
           echo 'f823e6fee04945f40cf8ec2ffb0d2056c29340c4ceb657428e3eb0e87e28d4fe  mlx-ruby-lm-0.33.0.gem' | shasum -a 256 --check -
           gem install --no-document ./mlx-0.33.0.gem
