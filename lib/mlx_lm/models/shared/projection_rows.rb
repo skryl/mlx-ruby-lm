@@ -14,7 +14,11 @@ module MlxLm
 
         class << self
           def prepare(model, weights)
-            return unless MX.respond_to?(:capture_guard) && weights.is_a?(Hash) && GPUTraceCache.key(weights.each_value.first)
+            return unless MX.respond_to?(:capture_guard) && MX.respond_to?(:compile_key) && weights.is_a?(Hash)
+            # The GPU trace predicate accepts floating activations only.
+            # Affine checkpoints also contain uint32 packed weights.
+            activation = weights.each_value.find { |w| w.is_a?(MX::Array) && MX.issubdtype(w.dtype, MX.floating) }
+            return unless activation && GPUTraceCache.key(activation)
             return unless defined?(Inference) && Inference.builtin?(model.class) && model.is_a?(MLX::NN::Module)
 
             backbone = model.state["model"]
@@ -68,7 +72,7 @@ module MlxLm
               fields.map do |field|
                 tensor = layer.state[field]
                 return unless tensor && tensor.equal?(weights["#{prefix}.#{name}.#{field}"])
-                return unless GPUTraceCache.key(tensor) && !tensor.frozen? && tensor.ndim == 2
+                return unless MX.compile_key(tensor) && !tensor.frozen? && tensor.ndim == 2
 
                 tensor
               end

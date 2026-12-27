@@ -9,12 +9,15 @@ class ProjectionRowsTest < Minitest::Test
   Shared = MlxLm::Models::Shared
 
   def test_dense_and_affine_files_retain_individual_parameter_layout_and_live_decode
+    if ENV["MLX_REQUIRE_GPU"] == "1" && !ENV.key?("MLX_DISABLE_COMPILE")
+      assert enabled?, "Metal tests require the GPU projection path"
+    end
     [["llama", MX.bfloat16, false], ["llama", MX.float16, true], ["qwen3", MX.bfloat16, true]].each do |family, dtype, affine|
       pair(family, dtype: dtype, affine: affine) do |loaded, lazy|
         attention = loaded.layers.first.self_attn
         reference = lazy.layers.first.self_attn
         assert_nil rows(reference)
-        if enabled?(attention)
+        if enabled?
           assert_equal affine ? 3 : 1, rows(attention).params.size
         else
           assert_nil rows(attention)
@@ -37,7 +40,7 @@ class ProjectionRowsTest < Minitest::Test
             assert_close b.values, a.values
           end
         end
-        if enabled?(attention)
+        if enabled?
           first_plan = loaded.layers.first.instance_variable_get(:@_decode_plan)
           assert first_plan.instance_variable_get(:@graph).instance_variable_get(:@packed)
         end
@@ -175,8 +178,8 @@ class ProjectionRowsTest < Minitest::Test
     Shared::ProjectionRows.find(attention.q_proj, attention.k_proj, attention.v_proj)
   end
 
-  def enabled?(attention)
-    MX.respond_to?(:capture_guard) && Shared::GPUTraceCache.key(attention.q_proj.weight)
+  def enabled?
+    MX.respond_to?(:capture_guard) && Shared::GPUTraceCache.key(MX.ones([1], MX.float32))
   end
 
   def check_step(loaded, lazy)
