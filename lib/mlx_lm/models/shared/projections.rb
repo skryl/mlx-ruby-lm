@@ -219,6 +219,15 @@ module MlxLm
           batch, length, = x.shape
           if b
             q, k, v = linear(x, a), linear(x, b), linear(x, c)
+          elsif @rotary && !@eps && !output && batch == 1 && length == 1
+            # Packed Q and K are adjacent and use the same position. With
+            # one token and no per-head normalization, rotate them together
+            # and split the result into views for attention and the KV cache.
+            heads = @heads + @kv_heads
+            qk, v = mx.split(linear(x, a), [heads * @head_dim], -1)
+            qk = mx.rope(mx.reshape(qk, [1, heads, 1, @head_dim]), *@rotary, offset)
+            q, k = mx.split(qk, [@heads], 1)
+            return [q, k, mx.reshape(v, [1, @kv_heads, 1, @head_dim])]
           else
             ends = [@heads * @head_dim, (@heads + @kv_heads) * @head_dim]
             q, k, v = mx.split(linear(x, a), ends, -1)

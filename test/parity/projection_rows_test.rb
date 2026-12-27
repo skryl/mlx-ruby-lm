@@ -62,6 +62,64 @@ class ProjectionRowsTest < Minitest::Test
     end
   end
 
+  def test_packed_rotary_shares_only_single_token_unnormalized_heads
+    # Exercise the projection trace directly, including on CPU where the
+    # loader leaves the individual weights in place. Identity rows ensure
+    # both sides have exactly the same inputs to the rotary embedding.
+    [
+      [1, 1, nil, 16, false, MX.bfloat16, 0, 1],
+      [1, 1, nil, 8, true, MX.float16, 127, 1],
+      [1, 1, 1e-5, 16, false, MX.float32, 255, 2],
+      [1, 3, nil, 16, false, MX.float32, 31, 2],
+      [2, 1, nil, 16, false, MX.float32, 7, 2],
+    ].each do |batch, length, eps, dims, traditional, dtype, position, expected_calls|
+      rotary = [dims, traditional, 10_000.0, 0.5]
+      graph = Shared::Projections.new(nil, nil, false, 4, 2, 16, eps, rotary)
+      x = MX.arange(batch * length * 128).reshape(batch, length, 128).astype(dtype)
+      weight = MX.eye(128).astype(dtype)
+      args = eps ? [MX.ones([16], dtype), MX.ones([16], dtype) * 0.5] : []
+      args << MX.array(position, dtype: MX.int32)
+      separate = graph.send(:trace, x, *MX.split(weight, [64, 96], 0), *args)
+      rotations = 0
+      counter = TracePoint.new(:c_call) { |t| rotations += 1 if t.self.equal?(MX) && t.method_id == :rope }
+      packed = counter.enable { graph.send(:trace, x, weight, *args) }
+      assert_equal expected_calls, rotations
+      separate.zip(packed) { |a, b| assert_close(a, b) }
+    end
+  end
+
+  def test_packed_decode_reloads_rotation_and_reuses_trimmed_positions
+    pair(dtype: MX.bfloat16) do |loaded, lazy|
+      caches = [loaded, lazy].map { |model| MlxLm::Cache.make_prompt_cache(model) }
+      layer = loaded.layers.first
+      [3, 5, 7, 9, 11].each_with_index do |token, step|
+        if step == 2
+          old = layer.instance_variable_get(:@_decode_plan)
+          [loaded, lazy].each do |model|
+            rotation = MLX::NN::RoPE.new(16, traditional: true, scale: 0.5)
+            rotation.eval
+            model.layers.first.self_attn.rope = rotation
+          end
+        elsif step == 3
+          caches.flatten.each { |cache| cache.trim(2) }
+        end
+        x = MX.array([[token]], dtype: MX.int32)
+        assert_close lazy.call(x, cache: caches.last), loaded.call(x, cache: caches.first)
+        caches.first.zip(caches.last) do |a, b|
+          assert_equal b.offset, a.offset
+          assert_close b.keys, a.keys
+          assert_close b.values, a.values
+        end
+        if step == 2 && enabled?
+          plan = layer.instance_variable_get(:@_decode_plan)
+          refute_nil old
+          refute_same old, plan
+          assert plan.instance_variable_get(:@graph).instance_variable_get(:@packed)
+        end
+      end
+    end
+  end
+
   def test_narrow_mqa_weights_keep_the_original_metal_reduction
     # A 512-wide input with one 32-wide KV head is exactly at K == 16*N.
     pair(hidden_size: 512) do |loaded, lazy|
