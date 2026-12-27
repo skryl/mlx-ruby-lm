@@ -31,6 +31,32 @@ class Rwkv7ModelRwkv7Test < Minitest::Test
     end
   end
 
+  def test_full_width_time_mixing_gradients_match_individual_steps
+    rwkv = MlxLm::Models::Rwkv7
+    @mx.random_seed(43)
+    inputs = Array.new(6) { @mx.random_uniform([1, 3, 1, 32], -0.2, 0.2, @mx.float32) }
+    initial = @mx.random_uniform([1, 1, 32, 32], -0.2, 0.2, @mx.float32)
+    steps = lambda do |xs, state|
+      outputs = Array.new(3) do |i|
+        y, state = rwkv.wkv7_step_ops(*xs.map { |x| x[:all, i] }, state)
+        y
+      end
+      @mx.stack(outputs, 1).sum + state.sum
+    end
+    batched = lambda do |xs, state|
+      output, carry = rwkv.wkv7_kernel(*xs, state)
+      output.sum + carry.sum
+    end
+    expected, actual = [steps, batched].map do |loss|
+      @mx.grad(->(state) { loss.call(inputs, state) }).call(initial)
+    end
+    assert_operator (actual - expected).abs.max.item, :<, 1e-5
+    expected, actual = [steps, batched].map do |loss|
+      @mx.grad(->(r) { loss.call([r, *inputs.drop(1)], initial) }).call(inputs.first)
+    end
+    assert_operator (actual - expected).abs.max.item, :<, 1e-5
+  end
+
   def test_rwkv7_construct_forward_shape_sanitize_and_cache
     args = MlxLm::Models::Rwkv7::ModelArgs.from_dict({
       "model_type" => "rwkv7",

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "cache"
+require_relative "shared/gpu_trace_cache"
 require_relative "shared/recurrent"
 
 module MlxLm
@@ -85,7 +86,11 @@ module MlxLm
         mx = MLX::Core
         batch, length, heads, dim = r.shape
         state ||= mx.zeros([batch, heads, dim, dim], r.dtype)
-        if !mask && (dim % 32).zero? && mx.metal_is_available && mx.default_device.type == :gpu
+        inputs = [r, w, k, v, a, b]
+        # The custom Metal recurrence has no VJP. Traced inputs, including
+        # a trainable initial state, need the differentiable MLX recurrence.
+        if !mask && (dim % 32).zero? && mx.metal_is_available && mx.default_device.type == :gpu &&
+            state.respond_to?(:tracer?) && !state.tracer? && inputs.none?(&:tracer?)
           @kernel ||= make_wkv7_kernel
           return @kernel.call(
             inputs: [r, w, k, v, a, b, state], template: [["InT", r.dtype], ["H", heads], ["D", dim]],
@@ -94,7 +99,6 @@ module MlxLm
           )
         end
 
-        inputs = [r, w, k, v, a, b]
         if length == 1
           y, updated = wkv7_step_ops(*inputs.map { |x| mx.squeeze(x, 1) }, state)
           updated = mx.where(mask.reshape(batch, 1, 1, 1), updated, state) if mask
@@ -202,6 +206,17 @@ module MlxLm
       end
 
       class Rwkv7TimeMixing < MLX::NN::Module
+        TRACES = Shared::GPUTraceCache.new
+        MIX_INPUTS = lambda do |x, previous, *weights|
+          delta = previous - x
+          weights.map { |weight| Rwkv7.addcmul(x, delta, weight) }
+        end
+        PREPARE_KEYS = lambda do |key, iclr, k_k, k_a|
+          kk = Rwkv7.l2_norm(key * k_k)
+          [key * (1 + (iclr - 1) * k_a), -kk, kk * iclr]
+        end
+        private_constant :TRACES, :MIX_INPUTS, :PREPARE_KEYS
+
         def initialize(args, layer_idx)
           super()
           @layer_idx = layer_idx
@@ -221,9 +236,10 @@ module MlxLm
 
         def call(x, v_first, cache = nil, mask: nil)
           mx = MLX::Core
-          shape = [x.shape[0], x.shape[1], @num_heads, @head_dim]
-          delta = token_shift.shift_and_cache(x, cache, 0, mask) - x
-          xr, xw, xk, xv, xa, xg = [x_r, x_w, x_k, x_v, x_a, x_g].map { |mix| Rwkv7.addcmul(x, delta, mix) }
+          input_shape = x.shape
+          shape = [input_shape[0], input_shape[1], @num_heads, @head_dim]
+          previous = token_shift.shift_and_cache(x, cache, 0, mask)
+          xr, xw, xk, xv, xa, xg = mix(MIX_INPUTS, x, previous, x_r, x_w, x_k, x_v, x_a, x_g)
 
           key = k_proj.call(xk).reshape(shape)
           value = v_proj.call(xv).reshape(shape)
@@ -239,12 +255,25 @@ module MlxLm
 
           decay = mx.sigmoid(w_lora.call(xw).reshape(shape)).astype(mx.float32)
           decay = mx.exp(decay * -0.606531).astype(receptance.dtype)
-          kk = Rwkv7.l2_norm(key * k_k)
-          key = key * (1 + (iclr - 1) * k_a)
-          out, state = Rwkv7.wkv7_kernel(receptance, decay, key, value, -kk, kk * iclr, cache&.[](1), mask: mask)
+          key, a, b = mix(PREPARE_KEYS, key, iclr, k_k, k_a)
+          out, state = Rwkv7.wkv7_kernel(receptance, decay, key, value, a, b, cache&.[](1), mask: mask)
           cache[1] = state if cache
           out = g_norm.call(out) + (receptance * key * r_k).sum(axis: -1, keepdims: true) * value
-          [o_proj.call(out.reshape(x.shape) * gate), v_first]
+          [o_proj.call(out.reshape(input_shape) * gate), v_first]
+        end
+
+        private
+
+        # Keep cache mutation and learned projections outside the traces.
+        # Each operation takes every input and parameter as a live tensor.
+        def mix(operation, x, *inputs)
+          generation = Shared::GPUTraceCache.key(x)
+          if generation && inputs.all? { |input| Shared::GPUTraceCache.key(input) == generation }
+            operation = TRACES.fetch(generation, operation) do
+              MLX::Core.native_compile(operation, nil, nil, true)
+            end
+          end
+          operation.call(x, *inputs)
         end
       end
 
