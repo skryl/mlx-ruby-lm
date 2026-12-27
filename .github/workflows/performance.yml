@@ -1,0 +1,113 @@
+name: LM performance
+
+on:
+  workflow_dispatch:
+    inputs:
+      cpu_checkpoints:
+        description: Include real checkpoint generation on CPU (can take hours)
+        type: boolean
+        default: false
+  push:
+    branches: [perf/python-parity]
+    paths:
+      - '.github/workflows/performance.yml'
+      - 'benchmark/**'
+      - 'lib/**'
+      - 'Gemfile.lock'
+      - 'mlx-ruby'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Measure ${{ matrix.device }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            device: cpu
+          - os: macos-26
+            device: gpu
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      DEVICE: ${{ matrix.device }}
+      MLX_DEFAULT_DEVICE: ${{ matrix.device }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Prepare native and Python dependencies
+        run: |
+          set -eo pipefail
+          python -m pip install 'cmake>=3.25,<4' ninja
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential patch libopenblas-dev liblapacke-dev
+            python -m pip install 'mlx[cpu]==0.33.0' mlx-lm==0.32.2
+          else
+            test "$(uname -m)" = arm64
+            xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
+            python -m pip install mlx==0.33.0 mlx-lm==0.32.2
+          fi
+          python -m pip check
+          # The registry includes four models added after the pinned release.
+          git -C mlx-lm fetch --no-tags origin bd0c171d51c5791b9640688ae23b915cf3fdf4b5
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
+        with:
+          ruby-version: '4.0.1'
+          bundler-cache: true
+      - name: Record runtime versions and verify the device
+        run: |
+          set -eo pipefail
+          mkdir -p tmp/timings
+          {
+            git rev-parse HEAD
+            git submodule status
+            bundle exec ruby -e '
+              require "mlx_lm"
+              mx = MLX::Core
+              gpu = ENV.fetch("DEVICE") == "gpu"
+              abort "Metal unavailable" if gpu && !mx.metal_is_available
+              abort "Wrong device" unless mx.default_device == (gpu ? mx.gpu : mx.cpu)
+              revision = Gem.loaded_specs.fetch("mlx").source.revision
+              abort "Wrong binding" unless revision == `git -C mlx-ruby rev-parse HEAD`.strip
+              p RUBY_DESCRIPTION, MLX::VERSION, MlxLm::VERSION, mx.device_info
+              p $LOADED_FEATURES.grep(%r{/mlx/native|/mlx_lm\.rb})
+            '
+          } | tee tmp/timings/environment.txt
+      - name: Compare real checkpoints on Metal
+        if: matrix.device == 'gpu'
+        run: |
+          python -I benchmark/checkpoints/get_models.py "$RUNNER_TEMP/models"
+          python -I benchmark/checkpoints/bench.py --bundle --device gpu \
+            --models "$RUNNER_TEMP/models" --output tmp/timings/metal.json
+      - name: Compare all architectures
+        if: ${{ !cancelled() && hashFiles('tmp/timings/environment.txt') != '' }}
+        run: |
+          bundle exec ruby benchmark/architectures.rb --device "$DEVICE" \
+            --output "tmp/timings/architectures-$DEVICE.json"
+      - name: Compare real checkpoints on CPU
+        if: ${{ inputs.cpu_checkpoints }}
+        run: |
+          python -I benchmark/checkpoints/get_models.py "$RUNNER_TEMP/models"
+          python -I benchmark/checkpoints/bench.py --bundle --device cpu \
+            --models "$RUNNER_TEMP/models" --output tmp/timings/cpu.json
+      - name: Preserve individual results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lm-performance-${{ matrix.device }}-${{ github.run_attempt }}
+          path: tmp/timings/
+          if-no-files-found: warn
