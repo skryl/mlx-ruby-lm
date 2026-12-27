@@ -12,13 +12,13 @@ module MlxLm
           mx = MLX::Core
           batch, length, = x.shape
           rotation = rope
-          if Activations.compile_on_gpu?
+          if (generation = GPUTraceCache.key(x))
             standard_rope = Projections.standard_rotation?(rotation)
             complete = standard_rope && !cache && (mask.nil? || "causal" == mask)
             projected = Projections.project_heads(
               x, q_proj, k_proj, v_proj, @n_heads, @n_kv_heads, @head_dim,
               @normalize_qk && q_norm, @normalize_qk && k_norm,
-              rotation: standard_rope ? rotation : nil, offset: cache&.offset || 0,
+              generation: generation, rotation: standard_rope ? rotation : nil, offset: cache&.offset || 0,
               output: complete ? o_proj : nil, scale: complete ? @scale : nil, causal: complete && !mask.nil?
             )
             return projected if complete && projected

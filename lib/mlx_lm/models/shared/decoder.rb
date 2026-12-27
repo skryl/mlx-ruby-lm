@@ -73,9 +73,9 @@ module MlxLm
         private
 
         def project_heads(x, b, l)
-          if Activations.compile_on_gpu? && method(:normalize_qk).owner == QKNormAttention
+          if (generation = GPUTraceCache.key(x)) && method(:normalize_qk).owner == QKNormAttention
             projected = Projections.project_heads(
-              x, q_proj, k_proj, v_proj, @n_heads, @n_kv_heads, @head_dim, q_norm, k_norm
+              x, q_proj, k_proj, v_proj, @n_heads, @n_kv_heads, @head_dim, q_norm, k_norm, generation: generation
             )
             return projected if projected
           end

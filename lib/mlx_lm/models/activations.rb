@@ -1,25 +1,25 @@
 # frozen_string_literal: true
 
+require_relative "shared/gpu_trace_cache"
+
 module MlxLm
   module Models
     module Activations
-      COMPILE_DISABLED = ENV.key?("MLX_DISABLE_COMPILE")
-      private_constant :COMPILE_DISABLED
+      TRACES = Shared::GPUTraceCache.new
+      private_constant :TRACES
 
       module_function
 
-      # Fusing on CPU would require a working JIT toolchain on the host.
-      def compile_on_gpu?
-        !COMPILE_DISABLED && MLX::Core.default_device.type == :gpu
-      end
-
       def swiglu(gate, x)
-        return MLX::NN.silu(gate) * x unless compile_on_gpu?
+        generation = Shared::GPUTraceCache.key(gate)
+        return MLX::NN.silu(gate) * x unless generation && Shared::GPUTraceCache.key(x) == generation
 
         # Inputs and output are flat tensors, so we can skip PyTree traversal
         # and use the same shapeless trace for prefill, decode and MoE gates.
-        @swiglu ||= MLX::Core.native_compile(->(g, v) { MLX::NN.silu(g) * v }, nil, nil, true)
-        @swiglu.call(gate, x)
+        graph = TRACES.fetch(generation, :swiglu) do
+          MLX::Core.native_compile(->(g, v) { MLX::NN.silu(g) * v }, nil, nil, true)
+        end
+        graph.call(gate, x)
       end
 
       def precise_swiglu(h, gate, x)
@@ -47,9 +47,12 @@ module MlxLm
       end
 
       def xielu(x, alpha_p, alpha_n, beta, eps)
-        if compile_on_gpu? && [alpha_p, alpha_n, beta, eps].all? { |a| a.is_a?(MLX::Core::Array) }
-          @xielu ||= MLX::Core.native_compile(method(:xielu_ops), nil, nil, true)
-          return @xielu.call(x, alpha_p, alpha_n, beta, eps)
+        generation = Shared::GPUTraceCache.key(x)
+        if generation && [alpha_p, alpha_n, beta, eps].all? { |a| Shared::GPUTraceCache.key(a) == generation }
+          graph = TRACES.fetch(generation, :xielu) do
+            MLX::Core.native_compile(method(:xielu_ops), nil, nil, true)
+          end
+          return graph.call(x, alpha_p, alpha_n, beta, eps)
         end
 
         xielu_ops(x, alpha_p, alpha_n, beta, eps)

@@ -6,17 +6,19 @@ module MlxLm
   module Models
     module Shared
       module Experts
+        TRACES = GPUTraceCache.new
+        private_constant :TRACES
+
         module_function
 
         # Bias and group filtering only affect selection. Weights come from
         # the original scores, including when a correction bias is negative.
         def select(scores, k, bias: nil, n_group: 1, topk_group: 1,
                    mask_value: -Float::INFINITY, normalize: false, epsilon: 1e-20)
-          if Activations.compile_on_gpu? && (bias.nil? || bias.is_a?(MLX::Core::Array)) &&
+          if (generation = GPUTraceCache.key(scores)) && (bias.nil? || bias.is_a?(MLX::Core::Array)) &&
               mask_value.is_a?(Numeric) && epsilon.is_a?(Numeric)
-            @selectors ||= {}
             key = [k, n_group, topk_group, mask_value, !!normalize, epsilon]
-            traces = @selectors[key] ||= selection_traces(key)
+            traces = TRACES.fetch(generation, key) { selection_traces(key) }
             graph = traces.compiled(scores)
             return bias ? graph.call(scores, bias) : graph.call(scores)
           end

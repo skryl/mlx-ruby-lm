@@ -10,11 +10,13 @@ module MlxLm
       # supplied on each invocation.
       class Projections
         HEAD_AXES = [0, 2, 1, 3].freeze
+        TRACES = GPUTraceCache.new
+        private_constant :TRACES
 
         class << self
           def gated_mlp(x, gate, up, down)
-            if Activations.compile_on_gpu? && x.ndim == 3
-              graph = graph_for(gate, up, down)
+            if (generation = GPUTraceCache.key(x)) && x.ndim == 3
+              graph = graph_for(generation, gate, up, down)
               return graph.mlp(x, gate, up, down) if graph
             end
 
@@ -29,14 +31,14 @@ module MlxLm
           # custom attention rule. Ordinary cache-free attention can include
           # SDPA and the output projection in the same trace.
           def project_heads(x, q, k, v, heads, kv_heads, head_dim, q_norm, k_norm,
-                            rotation: nil, offset: 0, output: nil, scale: nil, causal: false)
+                            generation:, rotation: nil, offset: 0, output: nil, scale: nil, causal: false)
             if q_norm || k_norm
               return unless standard?(q_norm, MLX::NN::RMSNorm) && standard?(k_norm, MLX::NN::RMSNorm)
               return unless (eps = q_norm.eps) == k_norm.eps
             end
             rotary = [rotation.dims, rotation.traditional, rotation.base, rotation.scale] if rotation
             graph = graph_for(
-              q, k, v, output, heads: heads, kv_heads: kv_heads, head_dim: head_dim,
+              generation, q, k, v, output, heads: heads, kv_heads: kv_heads, head_dim: head_dim,
               eps: eps, rotary: rotary, scale: scale, causal: causal
             )
             graph&.call(x, q, k, v, q_norm, k_norm, offset, output)
@@ -44,7 +46,7 @@ module MlxLm
 
           private
 
-          def graph_for(a, b, c, output = nil, heads: nil, kv_heads: nil, head_dim: nil,
+          def graph_for(generation, a, b, c, output = nil, heads: nil, kv_heads: nil, head_dim: nil,
                         eps: nil, rotary: nil, scale: nil, causal: false)
             if a.instance_of?(MLX::NN::QuantizedLinear)
               group_size = a.group_size
@@ -55,11 +57,10 @@ module MlxLm
               return
             end
 
-            return @dense_mlp ||= new(nil, nil) unless heads || group_size
+            return TRACES.fetch(generation, :dense_mlp) { new(nil, nil) } unless heads || group_size
 
-            @graphs ||= {}
             key = heads ? [group_size, bits, heads, kv_heads, head_dim, eps, rotary, scale, causal] : [group_size, bits]
-            @graphs[key] ||= new(*key)
+            TRACES.fetch(generation, key) { new(*key) }
           end
 
           # Adapters, sharded layers, custom projection hooks and bias terms

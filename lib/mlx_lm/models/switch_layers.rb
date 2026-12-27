@@ -176,9 +176,13 @@ module MlxLm
       # No modules or parameters are retained. Quantized metadata is supplied
       # alongside the three live weights on every call.
       class CompiledGLU
+        TRACES = Shared::GPUTraceCache.new
+        private_constant :TRACES
+
         class << self
           def call(x, indices, activation, gate, up, down)
-            return unless standard?(activation, SwiGLU)
+            generation = Shared::GPUTraceCache.key(x)
+            return unless generation && standard?(activation, SwiGLU)
 
             if gate.instance_of?(QuantizedSwitchLinear)
               group = gate.group_size
@@ -188,8 +192,7 @@ module MlxLm
               return
             end
 
-            @graphs ||= {}
-            graph = @graphs[[group, bits]] ||= new(group, bits)
+            graph = TRACES.fetch(generation, [group, bits]) { new(group, bits) }
             graph.call(x, indices, gate, up, down)
           end
 
@@ -257,10 +260,8 @@ module MlxLm
 
         def call(x, indices)
           up, gate, act, down = up_proj, gate_proj, activation, down_proj
-          if Activations.compile_on_gpu?
-            output = CompiledGLU.call(x, indices, act, gate, up, down)
-            return output if output
-          end
+          output = CompiledGLU.call(x, indices, act, gate, up, down)
+          return output if output
 
           SwitchLayers.route(x, indices) do |input, idx, sorted|
             a = up.call(input, idx, sorted_indices: sorted)
