@@ -45,6 +45,26 @@ class CausalConvTest < Minitest::Test
     end
   end
 
+  def test_redefined_conv1d_class_is_called_after_warmup
+    conv = Shared.depthwise_conv(1024, 4)
+    cache = MlxLm::ArraysCache.new(1)
+    x = values([1, 1, 1024], MX.float32)
+    MX.eval(Shared.causal_conv(x, conv, cache, 0))
+    klass = MLX::NN::Conv1d
+    original = klass.instance_method(:call)
+    calls = 0
+    begin
+      klass.define_method(:call) do |input|
+        calls += 1
+        original.bind_call(self, input)
+      end
+      MX.eval(Shared.causal_conv(x, conv, cache, 0))
+      assert_equal 1, calls
+    ensure
+      klass.define_method(:call, original)
+    end
+  end
+
   def test_short_prompt_and_uneven_decode_preserve_valid_history
     conv = Shared.depthwise_conv(1024, 4)
     cache = MlxLm::ArraysCache.new(1)

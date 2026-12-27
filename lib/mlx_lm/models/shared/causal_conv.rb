@@ -48,6 +48,7 @@ module MlxLm
         mx = MLX::Core
         return unless mx::Fast.respond_to?(:compile_graph) && mx.default_device.type == :cpu
         return unless conv.instance_of?(MLX::NN::Conv1d) && conv.method(:call).owner == MLX::NN::Conv1d
+        return unless defined?(Inference) && Inference.original_forward?(MLX::NN::Conv1d)
         return unless conv.stride == 1 && conv.padding == 0 && conv.dilation == 1
         return unless (generation = mx.compile_key(x))
 
