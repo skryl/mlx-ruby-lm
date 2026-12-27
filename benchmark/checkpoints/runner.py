@@ -1,3 +1,4 @@
+import gc
 import json
 import os
 import platform
@@ -47,6 +48,9 @@ for line in sys.stdin:
         break
     tokens = []
     first = None
+    mx.reset_peak_memory()
+    active = mx.get_active_memory()
+    before = sum(g["collections"] for g in gc.get_stats())
     start = perf_counter()
     for token, _ in generate_step(prompt, model, max_tokens=n + 1, stream=stream):
         if first is None:
@@ -56,6 +60,17 @@ for line in sys.stdin:
     mx.synchronize(stream)
     assert len(tokens) == n + 1
     print(
-        json.dumps({"first_s": first - start, "decode_s": stop - first, "ids": tokens}),
+        json.dumps(
+            {
+                "first_s": first - start,
+                "decode_s": stop - first,
+                "ids": tokens,
+                "start_bytes": active,
+                "end_bytes": mx.get_active_memory(),
+                "peak_bytes": mx.get_peak_memory(),
+                "cache_bytes": mx.get_cache_memory(),
+                "collections": sum(g["collections"] for g in gc.get_stats()) - before,
+            }
+        ),
         flush=True,
     )

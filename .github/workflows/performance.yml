@@ -104,6 +104,20 @@ jobs:
             if [[ "$RUNNER_OS" == Linux ]]; then
               sha256sum "$BENCHMARK_MLX_LIBRARY"
               ldd "$BENCHMARK_MLX_LIBRARY" | grep -E "blas|lapack"
+            else
+              sw_vers
+              xcodebuild -version
+              ruby_ext="$(bundle exec ruby -rmlx -e 'puts $LOADED_FEATURES.grep(%r{/mlx/native\.bundle$}).first')"
+              python_ext="$(python -I -c 'import mlx.core as mx; print(mx.__file__)')"
+              ruby_lib="$(bundle show mlx)/ext/mlx/build/install/lib/libmlx.dylib"
+              python_lib="$(dirname "$python_ext")/lib/libmlx.dylib"
+              for file in "$ruby_ext" "$python_ext" "$ruby_lib" "$python_lib"; do
+                if [[ -f "$file" ]]; then
+                  shasum -a 256 "$file"
+                  otool -L "$file"
+                  xcrun vtool -show-build "$file"
+                fi
+              done
             fi
           } | tee tmp/timings/environment.txt
       - name: Verify packed BitNet inference and transform fallbacks

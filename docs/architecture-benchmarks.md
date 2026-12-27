@@ -165,6 +165,12 @@ Prompt throughput divides 128 by that time. Decode throughput counts the
 following 32 greedy tokens. The benchmark retains every token ID and fails
 if any repetition or language produces a different sequence.
 
+Each sample also reports MLX active, peak and cached memory in bytes, along
+with garbage collection counts. The workers reset the peak before each
+request and read the counters after timing and synchronization. Neither
+worker forces collection between requests. Active memory can include
+results still held by the runtime from an earlier request.
+
 The [performance workflow](../.github/workflows/performance.yml) runs the
 architecture comparison on Linux CPU and macOS Metal. It also runs the
 three checkpoints on Metal. The `cpu_checkpoints` option includes the
