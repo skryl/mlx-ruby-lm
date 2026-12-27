@@ -1,4 +1,4 @@
-require_relative "shared/dense_attention"
+require_relative "shared/dense_block"
 require_relative "shared/projections"
 require_relative "shared/experts"
 
@@ -140,10 +140,7 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          r = self_attn.call(input_layernorm.call(x), mask: mask, cache: cache)
-          h = x + r
-          r = mlp.call(post_attention_layernorm.call(h))
-          h + r
+          Shared::DenseBlock.call(self, x, Attention, DeepseekMLP, mask, cache)
         end
       end
 
