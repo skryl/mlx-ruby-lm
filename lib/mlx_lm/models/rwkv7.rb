@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "cache"
+require_relative "shared/recurrent"
 
 module MlxLm
   module Models
@@ -93,13 +94,37 @@ module MlxLm
           )
         end
 
-        outputs = Array.new(length) do |t|
-          y, updated = wkv7_step_ops(r[:all, t], w[:all, t], k[:all, t], v[:all, t], a[:all, t], b[:all, t], state)
-          state = mask ? mx.where(mask[:all, t].reshape(batch, 1, 1, 1), updated, state) : updated
-          mx.squeeze(y, -1)
+        inputs = [r, w, k, v, a, b]
+        if length == 1
+          y, updated = wkv7_step_ops(*inputs.map { |x| mx.squeeze(x, 1) }, state)
+          updated = mx.where(mask.reshape(batch, 1, 1, 1), updated, state) if mask
+          return [y.reshape(r.shape).astype(r.dtype), updated]
         end
-        [mx.stack(outputs, 1).astype(r.dtype), state]
+
+        Shared::Recurrent.chunks(inputs, state, mask, heads * dim * dim, &method(:wkv7_chunk))
       end
+
+      # The v*k outer products and the readout are independent across tokens.
+      # Keep the rank-one state correction inside the recurrence.
+      def self.wkv7_chunk(r, w, k, v, a, b, state, mask)
+        mx = MLX::Core
+        batch, length, heads, dim = r.shape
+        vk = mx.split(mx.expand_dims(v, -1) * mx.expand_dims(k, -2), length, 1)
+        gains = mx.split(mx.expand_dims(w, -2), length, 1)
+        left = mx.split(mx.expand_dims(a, -1), length, 1)
+        right = mx.split(mx.expand_dims(b, -2), length, 1)
+        valid = mx.split(mask.reshape(batch, length, 1, 1, 1), length, 1) if mask
+        state = mx.expand_dims(state, 1)
+        states = Array.new(length) do |i|
+          correction = mx.matmul(state, left[i]) * right[i]
+          updated = state * gains[i] + vk[i] + correction
+          state = valid ? mx.where(valid[i], updated, state) : updated
+          updated
+        end
+        y = mx.matmul(mx.concatenate(states, 1), mx.expand_dims(r, -1))
+        [y.reshape(batch, length, heads, dim).astype(r.dtype), mx.squeeze(state, 1)]
+      end
+      private_class_method :wkv7_chunk
 
       class LayerNormPerHead < MLX::NN::Module
         def initialize(head_dim, num_heads, eps:)
