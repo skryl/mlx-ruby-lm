@@ -113,7 +113,6 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
           qkv = query_key_value.call(x).reshape(b, l, @n_kv_heads, @n_q_per_kv + 2, @head_dim)
