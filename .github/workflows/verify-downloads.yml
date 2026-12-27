@@ -1,0 +1,63 @@
+name: Install published v0.33.0 files on Apple silicon
+on:
+  push:
+    branches: ['release/v0.33.0']
+    paths: ['.github/workflows/verify-downloads.yml']
+permissions:
+  contents: read
+jobs:
+  install:
+    if: github.repository == 'skryl/mlx-ruby-lm'
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Retrieve public release files without a source checkout
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          curl --fail --silent --show-error --location --retry 3 -o mlx-0.33.0.gem https://github.com/skryl/mlx-ruby/releases/download/v0.33.0/mlx-0.33.0.gem
+          echo 'e362039b61c74e08b434cec965607aff0cdc339944b6e3af59624a46af790f2d  mlx-0.33.0.gem' | shasum -a 256 --check -
+          curl --fail --silent --show-error --location --retry 3 -o mlx-ruby-lm-0.33.0.gem https://github.com/skryl/mlx-ruby-lm/releases/download/v0.33.0/mlx-ruby-lm-0.33.0.gem
+          echo 'f823e6fee04945f40cf8ec2ffb0d2056c29340c4ceb657428e3eb0e87e28d4fe  mlx-ruby-lm-0.33.0.gem' | shasum -a 256 --check -
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
+        with:
+          ruby-version: '4.0'
+      - name: Install both source gems and run a decoder on Metal
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '3'
+          MLX_DEFAULT_DEVICE: gpu
+        run: |
+          set -eo pipefail
+          xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
+          python -m pip install 'cmake>=3.25,<4' ninja
+          gem install --no-document ./mlx-0.33.0.gem
+          gem install --no-document ./mlx-ruby-lm-0.33.0.gem
+          mlx --version
+          mlx_lm --version
+          ruby - <<'RUBY'
+          require "mlx_lm"
+          mx = MLX::Core
+          raise unless mx.metal_is_available && mx.default_device == mx.gpu
+          p mx.device_info(mx.gpu)
+          raise unless MLX::VERSION == MlxLm::VERSION && MLX::VERSION == "0.33.0"
+          d = mx.hypot(mx.array([3.0,5.0]),mx.array([4.0,12.0]))
+          raise unless d.to_a == [5.0,13.0]
+          mx.random_seed(37)
+          cfg = {"model_type"=>"llama","vocab_size"=>64,"hidden_size"=>64,
+            "intermediate_size"=>128,"num_hidden_layers"=>2,"num_attention_heads"=>4,
+            "num_key_value_heads"=>2,"tie_word_embeddings"=>true,
+            "max_position_embeddings"=>128,"rms_norm_eps"=>1e-6}
+          klass,args = MlxLm::Models.get_classes(cfg)
+          model = klass.new(args.from_dict(cfg)).eval
+          inputs = mx.array([[1,2,3,4]])
+          logits = model.call(inputs)
+          raise unless logits.shape==[1,4,64] && mx.all(mx.isfinite(logits)).item
+          MlxLm::LoadUtils.save("tiny",model,nil,cfg)
+          second = MlxLm::LoadUtils.load_model("tiny")
+          second = second.first if second.is_a?(Array)
+          raise unless mx.array_equal(logits,second.call(inputs))
+          p ["Distances",d.to_a,"Restored decoder",logits.shape,"Next token",mx.argmax(logits[0,-1]).item]
+          RUBY
