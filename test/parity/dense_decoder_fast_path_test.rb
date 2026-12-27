@@ -146,6 +146,38 @@ class DenseDecoderFastPathTest < Minitest::Test
     end
   end
 
+  def test_prefill_preserves_full_buffers_and_reuses_trimmed_storage
+    layer = build_layer(Qwen3)
+    expected_cache = MlxLm::KVCache.new
+    actual_cache = MlxLm::KVCache.new
+    [MlxLm::KVCache::STEP + 1, 5].each do |length|
+      x = hidden(2, length)
+      expected = reference_block(layer, x, "causal", expected_cache)
+      assert_same_tensor expected, layer.call(x, mask: "causal", cache: actual_cache)
+      assert_equal length, actual_cache.offset
+      assert_same_tensor expected_cache.keys, actual_cache.keys
+      assert_same_tensor expected_cache.values, actual_cache.values
+      [expected_cache, actual_cache].each { |cache| cache.trim(length) }
+    end
+  end
+
+  def test_fresh_prompt_buffers_are_independent_across_calls_and_masks
+    layer = build_layer(Llama, quantized: true)
+    prompts = ["causal", nil, "causal"].each_with_index.map do |mask, i|
+      x = hidden(1, 3) + i
+      expected = MlxLm::KVCache.new
+      actual = MlxLm::KVCache.new
+      assert_same_tensor reference_block(layer, x, mask, expected), layer.call(x, mask: mask, cache: actual)
+      [expected, actual]
+    end
+    prompts.reverse_each do |expected, actual|
+      x = hidden(1, 1)
+      assert_same_tensor reference_block(layer, x, nil, expected), layer.call(x, cache: actual)
+      assert_same_tensor expected.keys, actual.keys
+      assert_same_tensor expected.values, actual.values
+    end
+  end
+
   def test_decoder_block_preserves_custom_cache_updates
     layer = build_layer(Qwen3)
     x = hidden(1, 3)

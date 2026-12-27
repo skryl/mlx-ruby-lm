@@ -56,12 +56,19 @@ module MlxLm
             return unless compatible_group?(q, k, v, group, bits) && projection?(output, group, bits)
             return unless compatible_group?(gate, up, down, group, bits)
 
+            cache_mode = fresh_prompt?(cache, x) ? :prefill : :append if cache
             rotary = [rotation.dims, rotation.traditional, rotation.base, rotation.scale]
             key = [group, bits, q.state.key?("bias"), attention.n_heads, attention.n_kv_heads, attention.head_dim,
-                   eps, rotary, output.state.key?("bias"), attention.scale, cache.nil? && !mask.nil?,
-                   first.eps, gate.state.key?("bias"), !cache.nil?]
+                   eps, rotary, output.state.key?("bias"), attention.scale, cache_mode != :append && !mask.nil?,
+                   first.eps, gate.state.key?("bias"), cache_mode]
             graph = TRACES.fetch(generation, key) { new(*key) }
             graph.run(x, first, second, q_norm, k_norm, mask, cache, layers)
+          end
+
+          def fresh_prompt?(cache, x)
+            cache.offset.equal?(0) && cache.keys.nil? && cache.values.nil? && x.shape_at(1) > 1 &&
+              !cache.respond_to?(:bits) && cache.method(:update_and_fetch).owner == KVCache &&
+              cache.method(:keys_and_values).owner == KVCache && cache.method(:state=).owner == KVCache
           end
         end
 
@@ -87,11 +94,12 @@ module MlxLm
         end
         private_constant :InputProjections
 
-        def initialize(*config, norm_eps, mlp_bias, cached)
+        def initialize(*config, norm_eps, mlp_bias, cache_mode)
           super(*config)
           @norm_eps = norm_eps
           @mlp_bias = mlp_bias
-          if cached
+          @initial = cache_mode == :prefill
+          if cache_mode == :append
             @inputs = InputProjections.new(
               @group_size, @bits, @bias, @heads, @kv_heads, @head_dim, @eps, @rotary, norm_eps
             )
@@ -110,7 +118,12 @@ module MlxLm
             params = attention_parameters(q, k, v, q_norm, k_norm, 0, output)
           end
           append_group(params, gate, up, down, @mlp_bias)
-          compiled(x).call(x, input, second.weight, *params)
+          result = compiled(x).call(x, input, second.weight, *params)
+          return result unless @initial
+
+          output, keys, values = result
+          cache.state = [keys, values, x.shape_at(1)]
+          output
         end
 
         private
@@ -118,13 +131,18 @@ module MlxLm
         def trace(x, input, second, *params)
           width = stride(@mlp_bias)
           gate, up, down = params.pop(3 * width).each_slice(width).to_a
+          # An empty cache has no external buffers to mutate. Trace the
+          # ordinary cache allocation and attention, returning the resulting
+          # state as outputs alongside the hidden state.
+          initial = KVCache.new if @initial
           attended = if @inputs
             output_projection(input, x.shape_at(0), x.shape_at(1), params)
           else
-            super(MLX::Core.rms_norm(x, input, @norm_eps), *params)
+            super(MLX::Core.rms_norm(x, input, @norm_eps), *params, cache: initial)
           end
           h = x + attended
-          h + gated(MLX::Core.rms_norm(h, second, @norm_eps), gate, up, down)
+          output = h + gated(MLX::Core.rms_norm(h, second, @norm_eps), gate, up, down)
+          initial ? [output, initial.keys, initial.values] : output
         end
       end
     end

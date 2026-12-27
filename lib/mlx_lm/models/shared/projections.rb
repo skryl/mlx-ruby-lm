@@ -182,7 +182,7 @@ module MlxLm
           @prefill
         end
 
-        def trace(x, *params)
+        def trace(x, *params, cache: nil)
           if @scale
             output = params.pop(stride(@output_bias))
             offset = 0
@@ -209,7 +209,7 @@ module MlxLm
           end
           return [q, k, v] unless output
 
-          out = Models.scaled_dot_product_attention(q, k, v, scale: @scale, mask: @mask)
+          out = Models.update_and_attend(q, k, v, cache: cache, scale: @scale, mask: @mask)
           output_projection(out, batch, length, output)
         end
 
