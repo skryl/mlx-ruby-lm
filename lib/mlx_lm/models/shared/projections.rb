@@ -15,7 +15,7 @@ module MlxLm
           def gated_mlp(x, gate, up, down)
             if Activations.compile_on_gpu? && x.ndim == 3
               graph = graph_for(gate, up, down)
-              return graph.call(x, gate, up, down) if graph
+              return graph.mlp(x, gate, up, down) if graph
             end
 
             down.call(Activations.swiglu(gate.call(x), up.call(x)))
@@ -55,8 +55,10 @@ module MlxLm
               return
             end
 
+            return @dense_mlp ||= new(nil, nil) unless heads || group_size
+
             @graphs ||= {}
-            key = [group_size, bits, heads, kv_heads, head_dim, eps, rotary, scale, causal]
+            key = heads ? [group_size, bits, heads, kv_heads, head_dim, eps, rotary, scale, causal] : [group_size, bits]
             @graphs[key] ||= new(*key)
           end
 
@@ -76,7 +78,8 @@ module MlxLm
           end
         end
 
-        def initialize(group_size, bits, heads, kv_heads, head_dim, eps, rotary, scale, causal)
+        def initialize(group_size, bits, heads = nil, kv_heads = nil, head_dim = nil,
+                       eps = nil, rotary = nil, scale = nil, causal = false)
           @group_size = group_size
           @bits = bits
           @heads = heads
@@ -88,7 +91,15 @@ module MlxLm
           @mask = "causal" if causal
         end
 
-        def call(x, a, b, c, q_norm = nil, k_norm = nil, offset = 0, output = nil)
+        def mlp(x, gate, up, down)
+          fn = compiled(x)
+          return fn.call(x, gate.weight, up.weight, down.weight) unless @group_size
+
+          fn.call(x, gate.weight, gate.scales, gate.biases, up.weight, up.scales, up.biases,
+                  down.weight, down.scales, down.biases)
+        end
+
+        def call(x, a, b, c, q_norm, k_norm, offset, output)
           params = if @group_size
             [a.weight, a.scales, a.biases, b.weight, b.scales, b.biases, c.weight, c.scales, c.biases]
           else
@@ -124,7 +135,8 @@ module MlxLm
         # length would grow without bound. Each trace still specializes on
         # dtype, weight shapes and stream. Transforms retrace the Ruby graph.
         def compiled(x)
-          batch, length, = x.shape
+          batch = x.shape_at(0)
+          length = x.shape_at(1)
           return @decode ||= MLX::Core.native_compile(method(:trace)) if batch == 1 && length == 1
 
           if @batch != batch || @length != length

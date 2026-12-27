@@ -95,6 +95,17 @@ class DenseDecoderFastPathTest < Minitest::Test
     end
   end
 
+  def test_shared_mlp_traces_use_live_parameters_across_layers
+    mlps = [Llama, Models::Qwen2].flat_map do |family|
+      [build_layer(family).mlp, build_layer(family, quantized: true).mlp]
+    end
+    [hidden(1, 1), hidden(1, 4), hidden(2, 3).reshape(6, 64)].each do |x|
+      (mlps + mlps.reverse).each do |mlp|
+        assert_same_tensor reference_mlp(mlp, x), mlp.call(x)
+      end
+    end
+  end
+
   def test_projection_hooks_and_adapters_after_decode
     layer = build_layer(Qwen3)
     attention = layer.self_attn
