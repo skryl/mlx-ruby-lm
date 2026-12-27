@@ -32,12 +32,7 @@ module MlxLm
         end
 
         def call(x)
-          mx = MLX::Core
-          # RMS normalization: x / sqrt(mean(x^2) + eps) * (1 + weight)
-          x_sq = x * x
-          mean_sq = mx.mean(x_sq, -1, keepdims: true)
-          norm = x * mx.rsqrt(mean_sq + @eps)
-          norm * (weight + 1.0)
+          MLX::Core.rms_norm(x, weight + 1.0, @eps)
         end
       end
 

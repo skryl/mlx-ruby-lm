@@ -11,6 +11,16 @@ class LegacyAttentionTest < Minitest::Test
     n_ctx: 32, n_embd: 64, n_head: 2, n_layer: 2, n_positions: 32, n_inner: 128, layer_norm_epsilon: 1e-5
   }.freeze
 
+  def test_gemma_norms_use_shifted_live_weights_without_half_precision_overflow
+    x = MX.array([[512.0, -512.0]], MX.float16)
+    [MlxLm::Models::Gemma2::Gemma2RMSNorm.new(2), MlxLm::Models::Gemma3Text::RMSNorm.new(dims: 2)].each do |norm|
+      norm.weight = MX.array([0.5, -0.5], MX.float16)
+      assert_operator (norm.call(x) - MX.array([[1.5, -0.5]])).abs.max.item, :<, 2e-3
+      norm.weight = MX.zeros([2], MX.float16)
+      assert_operator (norm.call(x) - MX.array([[1.0, -1.0]])).abs.max.item, :<, 2e-3
+    end
+  end
+
   def test_quantized_decode_and_uneven_batched_prefill
     ids = [[1, 2, 3, 4], [1, 2], [3, 4, 5]]
     %w[gemma gemma2 gpt2 gpt_bigcode mixtral olmo2].each do |name|
