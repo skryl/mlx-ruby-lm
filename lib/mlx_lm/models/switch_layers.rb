@@ -25,6 +25,21 @@ module MlxLm
         x
       end
 
+      # Keep routing, the projection order and the threshold identical in
+      # eager and compiled execution, including sorted long prompts.
+      def self.route(x, indices)
+        mx = MLX::Core
+        x = mx.expand_dims(x, [-2, -3])
+        indices = mx.stop_gradient(indices)
+        if indices.size >= 64
+          x, sorted, order = gather_sort(x, indices)
+          output = scatter_unsort(yield(x, sorted, true), order, indices.shape)
+        else
+          output = yield(x, indices, false)
+        end
+        mx.squeeze(output, -2)
+      end
+
       # SwitchLinear: batched expert linear layer using gather_mm.
       # Stacks all expert weights into a single [num_experts, output_dims, input_dims] tensor
       # and dispatches via mx.gather_mm.
@@ -137,6 +152,91 @@ module MlxLm
         end
       end
 
+      # Trace the standard routed SwiGLU once across compatible layers.
+      # No modules or parameters are retained. Quantized metadata is supplied
+      # alongside the three live weights on every call.
+      class CompiledGLU
+        class << self
+          def call(x, indices, activation, gate, up, down)
+            return unless standard?(activation, SwiGLU)
+
+            if gate.instance_of?(QuantizedSwitchLinear)
+              group = gate.group_size
+              bits = gate.bits
+              return unless affine?(gate, group, bits) && affine?(up, group, bits) && affine?(down, group, bits)
+            elsif !(dense?(gate) && dense?(up) && dense?(down))
+              return
+            end
+
+            @graphs ||= {}
+            graph = @graphs[[group, bits]] ||= new(group, bits)
+            graph.call(x, indices, gate, up, down)
+          end
+
+          private
+
+          def standard?(layer, klass)
+            layer.instance_of?(klass) && layer.method(:call).owner == klass
+          end
+
+          def dense?(layer)
+            standard?(layer, SwitchLinear) && !layer.respond_to?(:bias)
+          end
+
+          def affine?(layer, group, bits)
+            standard?(layer, QuantizedSwitchLinear) && layer.mode == "affine" &&
+              layer.group_size == group && layer.bits == bits && !layer.respond_to?(:bias) &&
+              layer["biases"] && !layer["global_scale"]
+          end
+        end
+
+        def initialize(group, bits)
+          @group = group
+          @bits = bits
+        end
+
+        def call(x, indices, gate, up, down)
+          graph = compiled(indices)
+          return graph.call(x, indices, gate.weight, up.weight, down.weight) unless @group
+
+          graph.call(x, indices, gate.weight, gate.scales, gate["biases"],
+                     up.weight, up.scales, up["biases"], down.weight, down.scales, down["biases"])
+        end
+
+        private
+
+        # gather_mm builds implicit input indices from the shape. Retain a
+        # decode trace and only the latest prompt shape, never a shapeless
+        # trace or an ever-growing cache of variable prompt lengths.
+        def compiled(indices)
+          shape = indices.shape
+          return @decode ||= MLX::Core.native_compile(method(:trace)) if indices.size == shape.last
+
+          if shape != @shape
+            @prefill = MLX::Core.native_compile(method(:trace))
+            @shape = shape
+          end
+          @prefill
+        end
+
+        def trace(x, indices, *params)
+          gate, up, down = params.each_slice(@group ? 3 : 1).to_a
+          SwitchLayers.route(x, indices) do |input, idx, sorted|
+            activated = MLX::NN.silu(linear(input, idx, sorted, *gate))
+            linear(activated * linear(input, idx, sorted, *up), idx, sorted, *down)
+          end
+        end
+
+        def linear(x, indices, sorted, weight, scales = nil, biases = nil)
+          mx = MLX::Core
+          return mx.gather_mm(x, weight.swapaxes(-1, -2), nil, indices, sorted) unless @group
+
+          mx.gather_qmm(x, weight, scales, biases, rhs_indices: indices, transpose: true,
+                        group_size: @group, bits: @bits, mode: "affine", sorted_indices: sorted)
+        end
+      end
+      private_constant :CompiledGLU
+
       # SwitchGLU: batched expert MLP with SwiGLU activation using SwitchLinear.
       # Replaces per-token expert routing loops with gather_mm for ONNX traceability.
       class SwitchGLU < MLX::NN::Module
@@ -149,32 +249,17 @@ module MlxLm
         end
 
         def call(x, indices)
-          mx = MLX::Core
-          x = mx.expand_dims(x, [-2, -3])
-
-          indices = mx.stop_gradient(indices)
-          do_sort = indices.size >= 64
-          idx = indices
-          inv_order = nil
-
-          if do_sort
-            x, idx, inv_order = SwitchLayers.gather_sort(x, indices)
+          up, gate, act, down = up_proj, gate_proj, activation, down_proj
+          if Activations.compile_on_gpu?
+            output = CompiledGLU.call(x, indices, act, gate, up, down)
+            return output if output
           end
 
-          x_up = up_proj.call(x, idx, sorted_indices: do_sort)
-          x_gate = gate_proj.call(x, idx, sorted_indices: do_sort)
-
-          x = down_proj.call(
-            activation.call(x_up, x_gate),
-            idx,
-            sorted_indices: do_sort
-          )
-
-          if do_sort
-            x = SwitchLayers.scatter_unsort(x, inv_order, indices.shape)
+          SwitchLayers.route(x, indices) do |input, idx, sorted|
+            a = up.call(input, idx, sorted_indices: sorted)
+            b = gate.call(input, idx, sorted_indices: sorted)
+            down.call(act.call(a, b), idx, sorted_indices: sorted)
           end
-
-          mx.squeeze(x, -2)
         end
       end
 
@@ -188,27 +273,10 @@ module MlxLm
         end
 
         def call(x, indices)
-          mx = MLX::Core
-          x = mx.expand_dims(x, [-2, -3])
-
-          indices = mx.stop_gradient(indices)
-          do_sort = indices.size >= 64
-          idx = indices
-          inv_order = nil
-
-          if do_sort
-            x, idx, inv_order = SwitchLayers.gather_sort(x, indices)
+          SwitchLayers.route(x, indices) do |input, idx, sorted|
+            hidden = fc1.call(input, idx, sorted_indices: sorted)
+            fc2.call(activation.call(hidden), idx, sorted_indices: sorted)
           end
-
-          x = fc1.call(x, idx, sorted_indices: do_sort)
-          x = activation.call(x)
-          x = fc2.call(x, idx, sorted_indices: do_sort)
-
-          if do_sort
-            x = SwitchLayers.scatter_unsort(x, inv_order, indices.shape)
-          end
-
-          mx.squeeze(x, -2)
         end
       end
     end
