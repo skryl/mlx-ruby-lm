@@ -124,9 +124,13 @@ jobs:
               done
             fi
           } | tee tmp/timings/environment.txt
-      - name: Verify packed BitNet inference and transform fallbacks
+      - name: Verify packed inference and transform fallbacks
         if: matrix.device == 'gpu'
-        run: MLX_REQUIRE_GPU=1 bundle exec ruby -Itest test/parity/bitlinear_quantization_test.rb
+        env:
+          MLX_REQUIRE_GPU: '1'
+        run: |
+          bundle exec ruby -Itest test/parity/bitlinear_quantization_test.rb
+          bundle exec ruby -Itest test/parity/projection_rows_test.rb
       - name: Compare real checkpoints on Metal
         if: matrix.device == 'gpu'
         run: |

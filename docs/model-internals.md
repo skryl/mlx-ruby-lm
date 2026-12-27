@@ -81,6 +81,21 @@ layers or changing behavior outside the model's own state. Call
 to the process. For performance comparisons, measure setup separately
 from repeated calls.
 
+## Cached decoding on Metal
+
+When loading an eligible dense decoder with the default strict, eager
+loader, adjacent projection weights can share storage. The query, key and
+value projections share one allocation. The gate and up projections share
+another. Each parameter keeps its name, shape and dtype. Single-token
+inference reads each group in one operation. The decoder checks for changed
+layers and weights before reusing a group. Use `lazy: true` to keep the
+original file-backed tensors until evaluation.
+
+The decoder passes the live position and weights to the graphs on either
+side of the cache update. Each request owns its cache. Growing the cache,
+using a custom projection or applying a transform keeps the ordinary Ruby
+path available.
+
 ## Compare ONNX Runtime with Ruby
 
 The optional `onnx:runtime` task checks the exported logits on CPU. Install the following Python packages in a virtual environment. They are separate from the normal Ruby runtime and CI dependencies.
