@@ -33,6 +33,57 @@ class DenseDecoderFastPathTest < Minitest::Test
     end
   end
 
+  def test_decoder_blocks_match_explicit_sublayers_with_live_parameters
+    [Llama, Qwen3].each do |family|
+      [false, true].each do |quantized|
+        dtype = quantized ? MX.bfloat16 : MX.float32
+        layer = build_layer(family, quantized: quantized, dtype: dtype)
+        [[1, 1], [1, 5], [2, 3]].each do |batch, length|
+          x = hidden(batch, length).astype(dtype)
+          [nil, "causal", Models.create_causal_mask(length)].each do |mask|
+            assert_same_tensor reference_block(layer, x, mask), layer.call(x, mask: mask)
+          end
+        end
+        x = hidden(1, 1).astype(dtype)
+        layer.input_layernorm.weight = MX.zeros_like(layer.input_layernorm.weight)
+        assert_same_tensor reference_block(layer, x), layer.call(x)
+        layer.post_attention_layernorm.weight = MX.zeros_like(layer.post_attention_layernorm.weight)
+        assert_same_tensor x, layer.call(x)
+      end
+    end
+  end
+
+  def test_decoder_block_preserves_replaced_modules_and_hooks
+    layer = build_layer(Qwen3)
+    x = hidden(1, 3)
+    MX.eval(layer.call(x))
+    adapter = MlxLm::Tuner::LoRALinear.from_base(layer.self_attn.v_proj, r: 2)
+    adapter.lora_b = MX.ones_like(adapter.lora_b) * 0.125
+    layer.self_attn.v_proj = adapter
+    assert_same_tensor reference_block(layer, x), layer.call(x)
+
+    layer = build_layer(Llama)
+    MX.eval(layer.call(x))
+    calls = []
+    %i[input_layernorm self_attn post_attention_layernorm mlp].each do |key|
+      layer[key].define_singleton_method(:call) do |input, **options|
+        calls << key
+        super(input, **options)
+      end
+    end
+    MX.eval(layer.call(x))
+    assert_equal %i[input_layernorm self_attn post_attention_layernorm mlp], calls
+  end
+
+  def test_decoder_block_traces_preserve_gradients
+    layer = build_layer(Qwen3)
+    x = hidden(1, 3)
+    MX.eval(layer.call(x, mask: "causal"))
+    expected = MX.grad(->(input) { reference_block(layer, input, "causal").sum }).call(x)
+    actual = MX.grad(->(input) { layer.call(input, mask: "causal").sum }).call(x)
+    assert_same_tensor expected, actual
+  end
+
   def test_rotary_frequency_replacement_and_batch_offsets
     attention = build_layer(Qwen3).self_attn
     x = hidden(2, 3)
@@ -266,6 +317,11 @@ class DenseDecoderFastPathTest < Minitest::Test
     gate = mlp.gate_proj.call(x)
     up = mlp.up_proj.call(x)
     mlp.down_proj.call(Models::Activations.swiglu(gate, up))
+  end
+
+  def reference_block(layer, x, mask = nil, cache = nil)
+    h = x + reference_attention(layer.self_attn, layer.input_layernorm.call(x), mask, cache)
+    h + reference_mlp(layer.mlp, layer.post_attention_layernorm.call(h))
   end
 
   def assert_same_tensor(expected, actual)

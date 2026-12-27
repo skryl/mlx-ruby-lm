@@ -101,6 +101,13 @@ module MlxLm
         end
 
         def call(x, a, b, c, q_norm, k_norm, offset, output)
+          params = attention_parameters(a, b, c, q_norm, k_norm, offset, output)
+          compiled(x).call(x, *params)
+        end
+
+        private
+
+        def attention_parameters(a, b, c, q_norm, k_norm, offset, output)
           params = if @group_size
             [a.weight, a.scales, a.biases, b.weight, b.scales, b.biases, c.weight, c.scales, c.biases]
           else
@@ -113,10 +120,8 @@ module MlxLm
           elsif @rotary
             params << position(offset)
           end
-          compiled(x).call(x, *params)
+          params
         end
-
-        private
 
         # All layers at a decode step share a scalar position. Keep only the
         # last integer, and always pass a batched position tensor through.
@@ -157,7 +162,7 @@ module MlxLm
           end
           q_weight, k_weight = params.pop(2) if @eps
           a, b, c = params.each_slice(@group_size ? 3 : 1).to_a
-          return linear(MLX::NN.silu(linear(x, *a)) * linear(x, *b), *c) unless @heads
+          return gated(x, a, b, c) unless @heads
 
           mx = MLX::Core
           batch, length, = x.shape
@@ -178,6 +183,10 @@ module MlxLm
           out = Models.scaled_dot_product_attention(q, k, v, scale: @scale, mask: @mask)
           out = mx.transpose(out, HEAD_AXES) unless length == 1
           linear(mx.reshape(out, [batch, length, @heads * @head_dim]), *output)
+        end
+
+        def gated(x, gate, up, down)
+          linear(MLX::NN.silu(linear(x, *gate)) * linear(x, *up), *down)
         end
 
         def linear(x, weight, scales = nil, biases = nil)

@@ -1,7 +1,7 @@
 require_relative "base"
 require_relative "rope_utils"
 require_relative "shared/dense_sharding"
-require_relative "shared/dense_attention"
+require_relative "shared/dense_block"
 
 module MlxLm
   module Models
@@ -86,10 +86,7 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          r = self_attn.call(input_layernorm.call(x), mask: mask, cache: cache)
-          h = x + r
-          r = mlp.call(post_attention_layernorm.call(h))
-          h + r
+          Shared::DenseBlock.call(self, x, Attention, MLP, mask, cache)
         end
       end
 
