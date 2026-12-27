@@ -84,9 +84,10 @@ module MlxLm
     end
 
     def update_and_fetch(keys, values)
-      @keys = append(@keys, keys, @offset)
-      @values = append(@values, values, @offset)
-      @offset += keys.shape[2]
+      finish = @offset + sequence_length(keys)
+      @keys = append(@keys, keys, @offset, finish)
+      @values = append(@values, values, @offset, @offset + sequence_length(values))
+      @offset = finish
       keys_and_values
     end
 
@@ -127,16 +128,22 @@ module MlxLm
 
     private
 
+    # Older 0.33 builds expose only the complete Ruby shape array.
+    if MLX::Core::Array.method_defined?(:shape_at)
+      def sequence_length(tensor) = tensor.shape_at(2)
+    else
+      def sequence_length(tensor) = tensor.shape[2]
+    end
+
     def prefix(tensor, length)
-      return tensor if tensor.nil? || tensor.shape[2] == length
+      return tensor if tensor.nil? || sequence_length(tensor) == length
 
       tensor[:ellipsis, 0...length, :all]
     end
 
     # Grow in blocks on decode, so each token does not allocate and append to a new sequence.
-    def append(buffer, values, start)
-      finish = start + values.shape[2]
-      if !buffer || buffer.shape[2] < finish
+    def append(buffer, values, start, finish)
+      if !buffer || sequence_length(buffer) < finish
         shape = values.shape
         shape[2] = (finish + STEP - 1) / STEP * STEP - start
         padding = MLX::Core.zeros(shape, values.dtype)

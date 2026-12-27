@@ -7,6 +7,23 @@ class KvCacheAndLlamaModelTest < Minitest::Test
     MLX::Core
   end
 
+  def test_cache_growth_after_trimming_preserves_the_live_prefix_and_old_views
+    cache = MlxLm::KVCache.new
+    n = MlxLm::KVCache::STEP
+    keys = mx.arange(n).reshape(1, 1, n, 1)
+    values = mx.broadcast_to(keys, [1, 1, n, 3])
+    original_keys, original_values = cache.update_and_fetch(keys, values)
+    assert_equal 2, cache.trim(2)
+    block = mx.array([91, 92, 93]).reshape(1, 1, 3, 1)
+    k, v = cache.update_and_fetch(block, mx.broadcast_to(block, [1, 1, 3, 3]))
+    assert_equal n + 1, cache.offset
+    assert_equal [1, 1, n + 1, 3], v.shape
+    assert_equal [n - 3, 91, 92, 93], k[0, 0, -4.., 0].to_a
+    assert_equal [n - 3, 91, 92, 93], v[0, 0, -4.., 2].to_a
+    assert_equal [n - 2, n - 1], original_keys[0, 0, -2.., 0].to_a
+    assert_equal [n - 2, n - 1], original_values[0, 0, -2.., 2].to_a
+  end
+
   # Test 3.4: KVCache state after N forward passes has identical shape/values
   def test_kv_cache_update_and_fetch
     cache = MlxLm::KVCache.new
