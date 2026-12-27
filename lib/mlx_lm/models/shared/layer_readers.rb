@@ -35,6 +35,18 @@ module MlxLm
           include PreNorm
 
           def self_attn = @state.fetch("self_attn") { super }
+
+          def train(mode = true)
+            @_decode_plan = nil if @_decode_plan
+            super
+          end
+
+          private
+
+          def initialize_copy(other)
+            super
+            @_decode_plan = nil if @_decode_plan
+          end
         end
       end
     end

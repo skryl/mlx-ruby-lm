@@ -178,6 +178,80 @@ class DenseDecoderFastPathTest < Minitest::Test
     end
   end
 
+  def test_decode_plan_invalidates_after_live_parameter_and_configuration_changes
+    layer = build_layer(Qwen3, quantized: true)
+    x = hidden(1, 1)
+    expected = MlxLm::KVCache.new
+    actual = MlxLm::KVCache.new
+    step = lambda do
+      assert_same_tensor reference_block(layer, x, nil, expected), layer.call(x, cache: actual)
+      assert_same_tensor expected.keys, actual.keys
+      assert_same_tensor expected.values, actual.values
+      layer.instance_variable_get(:@_decode_plan)
+    end
+    plan = step.call
+    refute_nil plan if Models::Shared::GPUTraceCache.key(x) && MX.respond_to?(:capture_guard)
+    assert_same plan, step.call
+
+    layer.self_attn.k_norm.weight[0] = 0.125
+    next_plan = step.call
+    refute_same plan, next_plan if plan
+    layer.mlp.up_proj.scales = layer.mlp.up_proj.scales * 0.25
+    step.call
+    layer.self_attn.rope.scale = 0.75
+    step.call
+    layer.input_layernorm.eps = 0.4
+    layer.post_attention_layernorm.eps = 0.4
+    step.call
+
+    layer.self_attn.k_proj.define_singleton_method(:call) { |input| super(input) + 0.5 }
+    assert_nil step.call
+  end
+
+  def test_decode_plan_releases_state_on_copy_training_and_uncached_calls
+    layer = build_layer(Llama)
+    x = hidden(1, 1)
+    warm = -> { MX.eval(layer.call(x, cache: MlxLm::KVCache.new)) }
+    warm.call
+    assert_nil layer.dup.instance_variable_get(:@_decode_plan)
+    layer.train
+    assert_nil layer.instance_variable_get(:@_decode_plan)
+    warm.call
+    assert_nil layer.instance_variable_get(:@_decode_plan)
+    layer.eval
+    warm.call
+    assert_same_tensor reference_block(layer, x), layer.call(x)
+    assert_nil layer.instance_variable_get(:@_decode_plan)
+    warm.call
+    MX.disable_compile
+    begin
+      warm.call
+      assert_nil layer.instance_variable_get(:@_decode_plan)
+    ensure
+      ENV.key?("MLX_DISABLE_COMPILE") ? MX.disable_compile : MX.enable_compile
+    end
+  end
+
+  def test_decode_plan_does_not_retain_traced_parameters_or_block_gradients
+    layer = build_layer(Qwen3)
+    x = hidden(1, 1)
+    MX.eval(layer.call(x, cache: MlxLm::KVCache.new))
+    projection = layer.mlp.up_proj
+    original = projection.weight
+    gradients = [false, true].map do |grouped|
+      MX.grad(lambda do |weight|
+        projection.weight = weight
+        cache = MlxLm::KVCache.new
+        output = grouped ? layer.call(x, cache: cache) : reference_block(layer, x, nil, cache)
+        output.sum
+      end).call(original)
+    ensure
+      projection.weight = original
+    end
+    assert_same_tensor(*gradients)
+    assert_nil layer.instance_variable_get(:@_decode_plan)
+  end
+
   def test_decoder_block_preserves_custom_cache_updates
     layer = build_layer(Qwen3)
     x = hidden(1, 3)

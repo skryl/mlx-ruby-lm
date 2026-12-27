@@ -12,11 +12,56 @@ module MlxLm
         TRACES = GPUTraceCache.new
         private_constant :TRACES
 
+        # Cache the argument layout of a stock decoder between single-token
+        # calls. Positions and KV buffers belong to the caller and are never
+        # captured. Validate the module tree and live parameters before reuse.
+        class DecodePlan
+          def initialize(block, generation, graph, before, after)
+            @owner = block
+            @generation = generation
+            @graph = graph
+            @before = before
+            @after = after
+          end
+
+          def install(parts, projections)
+            return if parts.any?(&:training)
+
+            @classes = parts.map(&:class).uniq
+            dependencies = parts + parts.map(&:state) + @before + @after
+            projections.each do |layer|
+              dependencies << layer.mode if layer.instance_of?(MLX::NN::QuantizedLinear)
+            end
+            # The owner's own instance variables are included in the guard.
+            @owner.instance_variable_set(:@_decode_plan, self)
+            @guard = MLX::Core.capture_guard(dependencies)
+            @owner.instance_variable_set(:@_decode_plan, nil) unless @guard
+          end
+
+          def current?(owner, generation)
+            @owner.equal?(owner) && @generation == generation && @guard&.unchanged? &&
+              @classes.all? { |klass| Inference.original_forward?(klass) }
+          end
+
+          def call(x, cache)
+            @graph.decode(x, nil, cache, @before, @after)
+          end
+        end
+        private_constant :DecodePlan
+
         class << self
           def call(block, x, attention_class, mlp_class, mask, cache)
-            if (generation = GPUTraceCache.key(x)) && x.ndim == 3 && (mask.nil? || "causal" == mask) &&
-                (cache.nil? || (cache.instance_of?(KVCache) && cache.singleton_methods.empty?))
-              result = apply(generation, block, x, attention_class, mlp_class, mask, cache)
+            generation = GPUTraceCache.key(x)
+            eligible = generation && x.ndim == 3 && (mask.nil? || "causal" == mask) &&
+              (cache.nil? || (cache.instance_of?(KVCache) && cache.singleton_methods.empty?))
+            decode = eligible && cache && mask.nil? && x.shape_at(1) == 1 && !block.training && !block.frozen?
+            if (plan = block.instance_variable_get(:@_decode_plan))
+              return plan.call(x, cache) if decode && plan.current?(block, generation)
+
+              block.instance_variable_set(:@_decode_plan, nil) unless block.frozen?
+            end
+            if eligible
+              result = apply(generation, block, x, attention_class, mlp_class, mask, cache, decode)
               return result if result
             end
 
@@ -26,7 +71,7 @@ module MlxLm
 
           private
 
-          def apply(generation, block, x, attention_class, mlp_class, mask, cache)
+          def apply(generation, block, x, attention_class, mlp_class, mask, cache, decode)
             attention = block.self_attn
             return unless attention.instance_of?(attention_class) && attention.method(:call).owner == DenseAttention
             mlp = block.mlp
@@ -64,7 +109,16 @@ module MlxLm
                    eps, rotary, output.state.key?("bias"), attention.scale, cache_mode != :append && !mask.nil?,
                    first.eps, gate.state.key?("bias"), cache_mode]
             graph = TRACES.fetch(generation, key) { new(*key) }
-            graph.run(x, first, second, q_norm, k_norm, mask, cache, layers)
+            if cache_mode == :append
+              before, after = graph.arguments(first, second, q_norm, k_norm, layers)
+              if decode && MLX::Core.respond_to?(:capture_guard) && Inference.original_forward?(block.class)
+                parts = [block, attention, mlp, rotation, first, second, q_norm, k_norm, *layers].compact
+                DecodePlan.new(block, generation, graph, before, after).install(parts, layers)
+              end
+              graph.decode(x, mask, cache, before, after)
+            else
+              graph.run(x, first, second, q_norm, k_norm, cache, layers)
+            end
           end
 
           def fresh_prompt?(cache, x)
@@ -83,15 +137,14 @@ module MlxLm
             @norm_eps = norm_eps
           end
 
-          def run(x, norm, q, k, v, q_norm, k_norm, offset)
-            params = attention_parameters(q, k, v, q_norm, k_norm, offset, nil)
-            compiled(x).call(x, norm.weight, *params)
+          def run(x, offset, params)
+            compiled(x).call(x, position(offset), *params)
           end
 
           private
 
-          def trace(x, weight, *params)
-            super(MLX::Core.rms_norm(x, weight, @norm_eps), *params)
+          def trace(x, offset, weight, *params)
+            super(MLX::Core.rms_norm(x, weight, @norm_eps), *params, offset)
           end
         end
         private_constant :InputProjections
@@ -108,19 +161,28 @@ module MlxLm
           end
         end
 
-        def run(x, first, second, q_norm, k_norm, mask, cache, layers)
+        def arguments(first, second, q_norm, k_norm, layers)
           q, k, v, output, gate, up, down = layers
-          if @inputs
-            q, k, v = @inputs.run(x, first, q, k, v, q_norm, k_norm, cache.offset)
-            input = Models.update_and_attend(q, k, v, cache: cache, scale: @scale, mask: mask)
-            params = []
-            append_projection(params, output, @output_bias)
-          else
-            input = first.weight
-            params = attention_parameters(q, k, v, q_norm, k_norm, 0, output)
-          end
+          before = [first.weight]
+          append_group(before, q, k, v, @bias)
+          before.push(q_norm.weight, k_norm.weight) if @eps
+          after = [second.weight]
+          append_projection(after, output, @output_bias)
+          append_group(after, gate, up, down, @mlp_bias)
+          [before, after]
+        end
+
+        def decode(x, mask, cache, before, after)
+          q, k, v = @inputs.run(x, cache.offset, before)
+          input = Models.update_and_attend(q, k, v, cache: cache, scale: @scale, mask: mask)
+          compiled(x).call(x, input, *after)
+        end
+
+        def run(x, first, second, q_norm, k_norm, cache, layers)
+          q, k, v, output, gate, up, down = layers
+          params = attention_parameters(q, k, v, q_norm, k_norm, 0, output)
           append_group(params, gate, up, down, @mlp_bias)
-          result = compiled(x).call(x, input, second.weight, *params)
+          result = compiled(x).call(x, first.weight, second.weight, *params)
           return result unless @initial
 
           output, keys, values = result
