@@ -40,6 +40,15 @@ module MlxLm
         [mx.matmul(state, mx.expand_dims(r, -1)), state]
       end
 
+      # The one-token path has a fixed state update. Keep every activation
+      # and the previous state live, including when the graph is replayed.
+      DECODE = lambda do |*inputs, state|
+        r = inputs.first
+        y, updated = wkv7_step_ops(*inputs.map { |x| MLX::Core.squeeze(x, 1) }, state)
+        [y.reshape(r.shape).astype(r.dtype), updated]
+      end
+      private_constant :DECODE
+
       def self.make_wkv7_kernel
         mx = MLX::Core
         return unless mx.metal_is_available
@@ -100,9 +109,14 @@ module MlxLm
         end
 
         if length == 1
-          y, updated = wkv7_step_ops(*inputs.map { |x| mx.squeeze(x, 1) }, state)
+          step = DECODE
+          if !mask && mx::Fast.respond_to?(:compile_graph) && mx.default_device.type == :cpu &&
+              mx.compile_key(state) && inputs.all? { |input| mx.compile_key(input) }
+            step = @decode ||= mx::Fast.compile_graph(DECODE)
+          end
+          y, updated = step.call(*inputs, state)
           updated = mx.where(mask.reshape(batch, 1, 1, 1), updated, state) if mask
-          return [y.reshape(r.shape).astype(r.dtype), updated]
+          return [y, updated]
         end
 
         Shared::Recurrent.chunks(inputs, state, mask, heads * dim * dim, &method(:wkv7_chunk))
@@ -206,7 +220,8 @@ module MlxLm
       end
 
       class Rwkv7TimeMixing < MLX::NN::Module
-        TRACES = Shared::GPUTraceCache.new
+        GPU_TRACES = Shared::GPUTraceCache.new
+        CPU_TRACES = Shared::TraceCache.new
         MIX_INPUTS = lambda do |x, previous, *weights|
           delta = previous - x
           weights.map { |weight| Rwkv7.addcmul(x, delta, weight) }
@@ -215,7 +230,7 @@ module MlxLm
           kk = Rwkv7.l2_norm(key * k_k)
           [key * (1 + (iclr - 1) * k_a), -kk, kk * iclr]
         end
-        private_constant :TRACES, :MIX_INPUTS, :PREPARE_KEYS
+        private_constant :CPU_TRACES, :GPU_TRACES, :MIX_INPUTS, :PREPARE_KEYS
 
         def initialize(args, layer_idx)
           super()
@@ -267,11 +282,14 @@ module MlxLm
         # Keep cache mutation and learned projections outside the traces.
         # Each operation takes every input and parameter as a live tensor.
         def mix(operation, x, *inputs)
-          generation = Shared::GPUTraceCache.key(x)
-          if generation && inputs.all? { |input| Shared::GPUTraceCache.key(input) == generation }
-            operation = TRACES.fetch(generation, operation) do
-              MLX::Core.native_compile(operation, nil, nil, true)
-            end
+          mx = MLX::Core
+          if (generation = Shared::GPUTraceCache.key(x)) &&
+              inputs.all? { |input| Shared::GPUTraceCache.key(input) == generation }
+            operation = GPU_TRACES.fetch(generation, operation) { mx.native_compile(operation, nil, nil, true) }
+          elsif mx::Fast.respond_to?(:compile_graph) && (generation = mx.compile_key(x)) &&
+              x.shape_at(1) == 1 && mx.default_device.type == :cpu &&
+              inputs.all? { |input| mx.compile_key(input) == generation }
+            operation = CPU_TRACES.fetch(generation, operation) { mx::Fast.compile_graph(operation) }
           end
           operation.call(x, *inputs)
         end
