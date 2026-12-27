@@ -5,6 +5,7 @@ require_relative "../models"
 require_relative "base"
 require_relative "activations"
 require_relative "rope_utils"
+require_relative "shared/dense_attention"
 
 module MlxLm
   module Models
@@ -36,6 +37,8 @@ module MlxLm
       end
 
       class Attention < MLX::NN::Module
+        include Shared::DenseAttention
+
         def initialize(args)
           super()
 
@@ -58,31 +61,6 @@ module MlxLm
             args.rope_scaling,
             max_position_embeddings: args.max_position_embeddings
           )
-        end
-
-        def call(x, mask: nil, cache: nil)
-          b, l, _d = x.shape
-
-          queries = q_proj.call(x)
-          keys = k_proj.call(x)
-          values = v_proj.call(x)
-
-          queries = queries.reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
-          keys = keys.reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
-          values = values.reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
-
-          if cache
-            queries = rope.call(queries, offset: cache.offset)
-            keys = rope.call(keys, offset: cache.offset)
-            keys, values = cache.update_and_fetch(keys, values)
-          else
-            queries = rope.call(queries)
-            keys = rope.call(keys)
-          end
-
-          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
-          output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
-          o_proj.call(output)
         end
       end
 
