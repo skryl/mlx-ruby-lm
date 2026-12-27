@@ -52,6 +52,21 @@ class StatelessInferenceTest < Minitest::Test
     assert_nil active_graph
   end
 
+  def test_unfused_inference_replays_new_tokens_and_preserves_compilation_mode
+    original = ENV["MLX_LM_FUSE_INFERENCE"]
+    ENV["MLX_LM_FUSE_INFERENCE"] = "0"
+    generation = MX.compile_key(@input) if MX.respond_to?(:compile_key)
+    warm
+    graph = active_graph
+    refute_nil graph if eligible?
+    other = MX.array([[0, 1, 2]], dtype: MX.int32)
+    assert_close eager(other), @model.call(other)
+    assert_same graph, active_graph
+    assert_same generation, MX.compile_key(@input) if MX.respond_to?(:compile_key)
+  ensure
+    ENV["MLX_LM_FUSE_INFERENCE"] = original
+  end
+
   def test_no_trace_for_cache_embeddings_training_hooks_or_unknown_subclasses
     layer = @model.model.norm
     cache = @model.make_cache

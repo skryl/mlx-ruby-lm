@@ -64,7 +64,12 @@ stream prepares one reusable graph. A new signature replaces the old one.
 Each call still computes the full output using its current token IDs and
 weights. No prompt or logits are memoized.
 
-The CPU path replays lazy MLX primitives. The GPU path uses MLX compilation.
+The CPU path replays lazy MLX primitives. The GPU path uses MLX compilation
+to fuse operations before replay. For a workload with frequently changing
+prompt sizes, try setting `MLX_LM_FUSE_INFERENCE=0` before starting Ruby.
+This keeps replay but avoids the extra compilation for whole-model fusion.
+It leaves cached generation and individual layer optimizations unchanged.
+
 The model checks parameter handles, child layers, configuration and forward
 methods before reuse. Changing them discards the graph. Training, tracing,
 custom layers and explicit masks or embeddings use ordinary dispatch.

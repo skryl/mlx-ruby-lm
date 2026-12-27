@@ -28,6 +28,7 @@ class RubyForwards
     {
       ruby: RUBY_DESCRIPTION, mlx: MLX::VERSION, mlx_lm: MlxLm::VERSION,
       device: name, device_info: MX.device_info(device),
+      inference_fusion: ENV["MLX_LM_FUSE_INFERENCE"],
       registry: MlxLm::Models::REGISTRY.keys.sort,
       libraries: libraries, cached_gem_sha256: cached_gem_hashes(libraries),
     }

@@ -11,6 +11,10 @@ on:
         description: Also measure the unmodified RubyGems releases on this runner
         type: boolean
         default: false
+      compare_fusion:
+        description: Also measure Metal graph replay without whole-model fusion
+        type: boolean
+        default: false
   push:
     branches: [perf/python-parity]
     paths:
@@ -127,13 +131,20 @@ jobs:
         if: matrix.device == 'gpu'
         run: |
           python -I benchmark/checkpoints/get_models.py "$RUNNER_TEMP/models"
-          python -I benchmark/checkpoints/bench.py --bundle --device gpu \
+          python -I benchmark/checkpoints/bench.py --bundle --device gpu --profile \
             --models "$RUNNER_TEMP/models" --output tmp/timings/metal.json
       - name: Compare all architectures
         if: ${{ !cancelled() && hashFiles('tmp/timings/environment.txt') != '' }}
         run: |
           bundle exec ruby benchmark/architectures.rb --device "$DEVICE" --profile \
             --output "tmp/timings/architectures-$DEVICE.json"
+      - name: Compare startup and steady state without whole-model Metal fusion
+        if: matrix.device == 'gpu' && (inputs.compare_fusion || contains(github.event.head_commit.message, '[compare fusion]'))
+        env:
+          MLX_LM_FUSE_INFERENCE: '0'
+        run: |
+          bundle exec ruby benchmark/architectures.rb --device gpu --profile \
+            --output tmp/timings/unfused-architectures-gpu.json
       - name: Compare real checkpoints on CPU
         if: matrix.device == 'cpu' && env.CPU_CHECKPOINTS == 'true'
         run: |
@@ -158,7 +169,9 @@ jobs:
           ruby benchmark/architectures.rb --device "$DEVICE" --profile \
             --output "tmp/timings/release-architectures-$DEVICE.json"
           if [[ "$DEVICE" == gpu || "$CPU_CHECKPOINTS" == true ]]; then
-            python -I benchmark/checkpoints/bench.py --device "$DEVICE" \
+            flags=()
+            if [[ "$DEVICE" == gpu ]]; then flags+=(--profile); fi
+            python -I benchmark/checkpoints/bench.py --device "$DEVICE" "${flags[@]}" \
               --models "$RUNNER_TEMP/models" --output "tmp/timings/release-$DEVICE.json"
           fi
       - name: Preserve individual results
