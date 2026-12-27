@@ -2,7 +2,7 @@
 
 [Documentation index](index.md)
 
-The version lives in `lib/mlx_lm/version.rb`. For 0.33.0, the Ruby binding must satisfy `mlx ~> 0.33.0`. The Python reference is MLX LM v0.32.2. Four later models and twelve checkpoint variants use [separate reference fixtures](model-internals.md) pinned to bd0c171. The development Gemfile and gitlink pin the binding used for tests. RubyGems installs the dependencies from `mlx-ruby-lm.gemspec`, so a consumer needs no Git branch, submodules or Python model checkout.
+The version lives in `lib/mlx_lm/version.rb`. For 0.33.0.1, the `mlx` gem must be at least 0.33.0.1 and below 0.34. The native MLX runtime is 0.33.0. The Python reference is MLX LM v0.32.2. Four later models and twelve checkpoint variants use [separate reference fixtures](model-internals.md) pinned to bd0c171. The development Gemfile and gitlink pin the binding used for tests. RubyGems installs the dependencies from `mlx-ruby-lm.gemspec`, so a consumer needs no Git branch, submodules or Python model checkout.
 
 ## Build and verify locally
 
@@ -29,14 +29,14 @@ MLX_DEFAULT_DEVICE=gpu DEVICE=gpu MLX_REQUIRE_GPU=1 bundle exec rake test:parity
 Check the artifact independently of the source checkout.
 
 ```bash
-gem specification ./mlx-ruby-lm-0.33.0.gem version
-gem specification ./mlx-ruby-lm-0.33.0.gem dependencies
-gem specification ./mlx-ruby-lm-0.33.0.gem files
+gem specification ./mlx-ruby-lm-0.33.0.1.gem version
+gem specification ./mlx-ruby-lm-0.33.0.1.gem dependencies
+gem specification ./mlx-ruby-lm-0.33.0.1.gem files
 ```
 
 ## Publication order
 
 1. Confirm the default branch contains the exact commits tested on CPU and Metal. Confirm the changelog, gemspec and lockfile agree on the new version.
 2. Check that the target version is unused on [RubyGems](https://rubygems.org/gems/mlx-ruby-lm/versions) and that a compatible [mlx gem](https://rubygems.org/gems/mlx/versions) has been published.
-3. An authorized maintainer can publish a verified package manually. The separate `gem:push` task rebuilds and verifies the package before invoking RubyGems. Only that task publishes. The CI workflows have read-only repository access and contain no release step.
-4. In a fresh project, confirm that `gem "mlx-ruby-lm", "~> 0.33.0"` resolves through RubyGems and that `bundle exec mlx_lm --version` reports the intended version.
+3. Publish the verified artifact with the RubyGems trusted publisher on the release branch. The test workflows on `main` have read-only access. For manual publication, `gem:push` builds a new package and verifies it before invoking RubyGems.
+4. In a fresh project, confirm that `gem "mlx-ruby-lm", "~> 0.33.0", ">= 0.33.0.1"` resolves through RubyGems and that `bundle exec mlx_lm --version` reports the intended version.

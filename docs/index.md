@@ -1,4 +1,4 @@
-# mlx-ruby-lm 0.33.0
+# mlx-ruby-lm 0.33.0.1
 
 Run a language model from Ruby, stream replies, serve HTTP requests or fine-tune adapters. This release uses MLX Ruby 0.33.x. It covers the 126 architectures in Python MLX LM 0.32.2 and [four newer architectures](models.md#models-added-after-the-python-release).
 
@@ -59,4 +59,4 @@ General Jinja templates require [Python and Jinja2](installation.md#optional-too
 | Reduce memory use, convert weights or measure performance | [Quantization](quantization.md) · [Evaluation and conversion](evaluation-conversion.md) |
 | Train, load or merge an adapter | [LoRA and DoRA](lora.md) |
 | Develop a model or compare exported logits | [Model internals and ONNX Runtime](model-internals.md) |
-| Upgrade or prepare a package | [Changes in 0.33.0](../CHANGELOG.md) · [Release checks](release.md) · [Third-party notices](third-party.md) |
+| Upgrade or prepare a package | [Changes in 0.33.0.1](../CHANGELOG.md) · [Release checks](release.md) · [Third-party notices](third-party.md) |
