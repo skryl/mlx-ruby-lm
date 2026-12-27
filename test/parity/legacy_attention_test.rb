@@ -21,6 +21,28 @@ class LegacyAttentionTest < Minitest::Test
     end
   end
 
+  def test_softcapped_attention_groups_heads_with_causal_per_head_and_additive_masks
+    q = MX.random_uniform([2, 4, 3, 8], -1.0, 1.0, MX.float32)
+    causal = MlxLm::Models.create_causal_mask(3, offset: 3)
+    per_head = MX.random_uniform([2, 4, 3, 6], -1.0, 1.0, MX.float32)
+    [1, 2, 4].each do |heads|
+      k = MX.random_uniform([2, heads, 6, 8], -1.0, 1.0, MX.float32)
+      v = MX.random_uniform(k.shape, -1.0, 1.0, MX.float32)
+      raw = MX.matmul(q * 0.5, MX.repeat(k, 4 / heads, 1).swapaxes(-1, -2))
+      scores = MX.tanh(raw / 3.0) * 3.0
+      [nil, "causal", causal, per_head, per_head > 0.0].each do |mask|
+        actual = MlxLm::Models::Shared.softcapped_attention(q, k, v, scale: 0.5, cap: 3.0, mask: mask, cache: nil)
+        expected = scores
+        if mask
+          mask = causal if mask.is_a?(String)
+          expected = mask.dtype == MX.bool_ ? MX.where(mask, scores, MX.finfo(scores.dtype).min) : scores + mask
+        end
+        expected = MX.matmul(MX.softmax(expected, axis: -1, precise: true), MX.repeat(v, 4 / heads, 1))
+        assert_operator (actual - expected).abs.max.item, :<, 1e-5
+      end
+    end
+  end
+
   def test_quantized_decode_and_uneven_batched_prefill
     ids = [[1, 2, 3, 4], [1, 2], [3, 4, 5]]
     %w[gemma gemma2 gpt2 gpt_bigcode mixtral olmo2].each do |name|

@@ -2,6 +2,7 @@
 
 require_relative "shared/decoder"
 require_relative "shared/causal_conv"
+require_relative "shared/softcapped_attention"
 require_relative "rope_utils"
 
 module MlxLm
@@ -86,22 +87,7 @@ module MlxLm
         def attend(q, k, v, mask, cache)
           return super unless @softcap && !@softcap.zero?
 
-          mx = MLX::Core
-          repeats = n_heads / n_kv_heads
-          if repeats > 1
-            k = mx.repeat(k, repeats, 1)
-            v = mx.repeat(v, repeats, 1)
-          end
-          scores = mx.matmul(q * @scale, k.swapaxes(-1, -2))
-          scores = mx.tanh(scores / @softcap) * @softcap
-          if mask
-            if mask.is_a?(String)
-              q_len, k_len = scores.shape.last(2)
-              mask = mx.expand_dims(mx.arange(k_len - q_len, k_len), -1) >= mx.arange(k_len)
-            end
-            scores = mask.dtype == mx.bool_ ? mx.where(mask, scores, mx.finfo(scores.dtype).min) : scores + mask
-          end
-          mx.matmul(mx.softmax(scores, axis: -1, precise: true), v)
+          Shared.softcapped_attention(q, k, v, scale: @scale, cap: @softcap, mask: mask, cache: cache)
         end
       end
 
