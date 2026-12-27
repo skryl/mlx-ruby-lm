@@ -83,12 +83,14 @@ module MlxLm
       @offset = 0
     end
 
-    def update_and_fetch(keys, values)
+    # Native attention can consume the buffers and offset directly. Slicing
+    # them here would keep the old buffers alive until Ruby's next collection.
+    def update_and_fetch(keys, values, prefix: true)
       finish = @offset + sequence_length(keys)
       @keys = append(@keys, keys, @offset, finish)
       @values = append(@values, values, @offset, @offset + sequence_length(values))
       @offset = finish
-      keys_and_values
+      prefix ? keys_and_values : [@keys, @values]
     end
 
     def keys_and_values

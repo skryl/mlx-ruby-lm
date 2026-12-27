@@ -42,6 +42,20 @@ module MlxLm
       cache.make_mask(h.respond_to?(:shape_at) ? h.shape_at(1) : h.shape[1])
     end
 
+    def update_and_attend(queries, keys, values, cache:, scale:, mask: nil, sinks: nil)
+      if cache && cache.instance_of?(KVCache) && MLX::Core::Fast.respond_to?(:prefix_attention) &&
+         !cache.respond_to?(:bits) && cache.method(:update_and_fetch).owner == KVCache &&
+         cache.method(:keys_and_values).owner == KVCache && keys.size.positive?
+        keys, values = cache.update_and_fetch(keys, values, prefix: false)
+        return MLX::Core::Fast.prefix_attention(
+          queries, keys, values, cache.offset, scale: scale, mask: mask, sinks: sinks
+        )
+      end
+
+      keys, values = cache.update_and_fetch(keys, values) if cache
+      scaled_dot_product_attention(queries, keys, values, cache: cache, scale: scale, mask: mask, sinks: sinks)
+    end
+
     def scaled_dot_product_attention(queries, keys, values, cache: nil, scale:, mask: nil, sinks: nil)
       if cache.respond_to?(:bits)
         raise ArgumentError, "Quantized attention does not support sinks" if sinks

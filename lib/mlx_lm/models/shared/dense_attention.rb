@@ -18,13 +18,12 @@ module MlxLm
             offset = cache.offset
             q = rotation.call(q, offset: offset)
             k = rotation.call(k, offset: offset)
-            k, v = cache.update_and_fetch(k, v)
           else
             q = rotation.call(q)
             k = rotation.call(k)
           end
 
-          output = Models.scaled_dot_product_attention(q, k, v, cache: cache, scale: @scale, mask: mask)
+          output = Models.update_and_attend(q, k, v, cache: cache, scale: @scale, mask: mask)
           output = mx.transpose(output, Projections::HEAD_AXES) unless length == 1
           o_proj.call(mx.reshape(output, [batch, length, @n_heads * @head_dim]))
         end
