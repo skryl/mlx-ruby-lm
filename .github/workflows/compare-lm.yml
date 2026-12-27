@@ -1,0 +1,60 @@
+name: Compare released Ruby and Python MLX LM on Apple silicon
+on:
+  push:
+    branches: ['release/v0.33.0']
+    paths:
+      - '.github/workflows/compare-lm.yml'
+      - '.github/compare-lm/**'
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.repository == 'skryl/mlx-ruby-lm'
+    runs-on: macos-26
+    timeout-minutes: 100
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "3"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/compare-lm
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
+        with:
+          ruby-version: '4.0.1'
+      - name: Verify public model files against the pinned revisions
+        run: python -I .github/compare-lm/get_models.py "$RUNNER_TEMP/models"
+      - name: Install both runtimes from the registries
+        run: |
+          set -eo pipefail
+          test "$(uname -m)" = arm64
+          xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
+          python -m pip install 'cmake>=3.25,<4' ninja mlx==0.33.0 mlx-lm==0.32.2
+          python -m pip check
+          gem fetch mlx -v 0.33.0
+          gem fetch mlx-ruby-lm -v 0.33.0
+          echo 'e362039b61c74e08b434cec965607aff0cdc339944b6e3af59624a46af790f2d  mlx-0.33.0.gem' | shasum -a 256 --check -
+          echo 'f823e6fee04945f40cf8ec2ffb0d2056c29340c4ceb657428e3eb0e87e28d4fe  mlx-ruby-lm-0.33.0.gem' | shasum -a 256 --check -
+          gem install --no-document ./mlx-0.33.0.gem
+          gem install --no-document ./mlx-ruby-lm-0.33.0.gem
+      - name: Compare token generation on Apple Metal
+        run: |
+          python -I .github/compare-lm/bench.py --models "$RUNNER_TEMP/models" --device gpu --output metal.json
+          python -c 'import json; print("METAL_RESULTS="+json.dumps(json.load(open("metal.json")),separators=(",",":")))'
+      - name: Compare token generation on Apple CPU
+        run: |
+          python -I .github/compare-lm/bench.py --models "$RUNNER_TEMP/models" --device cpu --output apple_cpu.json
+          python -c 'import json; print("CPU_RESULTS="+json.dumps(json.load(open("apple_cpu.json")),separators=(",",":")))'
+      - name: Save all trials
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inference-throughput-0.33.0
+          path: |
+            metal.json
+            apple_cpu.json
+          if-no-files-found: warn

@@ -1,0 +1,30 @@
+# frozen_string_literal: true
+require "json"
+require "mlx_lm"
+$stdout.sync = true
+path, name, device = ARGV
+mx = MLX::Core
+raise unless MLX::VERSION == '0.33.0' && MlxLm::VERSION == '0.33.0'
+target = device == 'gpu' ? mx.gpu : mx.cpu
+raise if device == 'gpu' && !mx.metal_is_available
+raise unless mx.default_device == target
+model, = MlxLm.load(path)
+prompt = mx.array(JSON.parse(File.read(File.join(__dir__, 'models.json'))).fetch(name).fetch('prompt'), mx.int32)
+mx.eval(prompt)
+mx.synchronize
+puts JSON.generate(ready: true, lang: "Ruby", language_version: RUBY_VERSION, mlx: MLX::VERSION, mlx_lm: MlxLm::VERSION, device: mx.device_info(target).fetch('device_name'))
+while line = STDIN.gets
+  n = Integer(line)
+  break if n.zero?
+  tokens = []
+  start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  first = nil
+  MlxLm::Generate.generate_step(prompt, model, max_tokens: n+1).each do |id, _|
+    first ||= Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    tokens << id
+  end
+  stop = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  mx.synchronize
+  raise unless tokens.size == n+1
+  puts JSON.generate(first_s: first-start, decode_s: stop-first, ids: tokens)
+end
