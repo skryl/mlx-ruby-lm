@@ -1,0 +1,153 @@
+# frozen_string_literal: true
+
+require_relative "../test_helper"
+require_relative "../../lib/mlx_lm/tuner/lora"
+
+class DenseDecoderFastPathTest < Minitest::Test
+  MX = MLX::Core
+  Models = MlxLm::Models
+  Llama = Models::Llama
+  Qwen3 = Models::Qwen3
+
+  def test_prompt_decode_and_cache_match_explicit_attention
+    [Llama, Qwen3].each do |family|
+      [false, true].each do |quantized|
+        dtype = quantized ? MX.bfloat16 : MX.float32
+        layer = build_layer(family, quantized: quantized, dtype: dtype)
+        [1, 2].each do |batch|
+          cache = MlxLm::KVCache.new
+          expected_cache = MlxLm::KVCache.new
+          [5, 1, 1].each do |length|
+            x = hidden(batch, length).astype(dtype)
+            mask = Models.create_attention_mask(x, cache)
+            expected = reference_attention(layer.self_attn, x, mask, expected_cache)
+            actual = layer.self_attn.call(x, mask: mask, cache: cache)
+            assert_same_tensor expected, actual
+            assert_equal expected_cache.offset, cache.offset
+            expected_cache.keys_and_values.zip(cache.keys_and_values) { |a, b| assert_same_tensor a, b }
+            assert_same_tensor reference_mlp(layer.mlp, x), layer.mlp.call(x)
+          end
+        end
+      end
+    end
+  end
+
+  def test_live_weight_and_scale_replacement_after_decode
+    [false, true].each do |quantized|
+      layer = build_layer(Qwen3, quantized: quantized)
+      x = hidden(1, 1)
+      MX.eval(layer.mlp.call(x), layer.self_attn.call(x))
+      layer.self_attn.q_norm.weight = MX.zeros_like(layer.self_attn.q_norm.weight)
+      gate = layer.mlp.gate_proj
+      if quantized
+        gate.scales = MX.zeros_like(gate.scales)
+        gate.biases = MX.zeros_like(gate.biases)
+      else
+        gate.weight = MX.zeros_like(gate.weight)
+      end
+      assert_same_tensor reference_attention(layer.self_attn, x), layer.self_attn.call(x)
+      assert_same_tensor MX.zeros_like(x), layer.mlp.call(x)
+    end
+  end
+
+  def test_projection_hooks_and_adapters_after_decode
+    layer = build_layer(Qwen3)
+    attention = layer.self_attn
+    x = hidden(1, 1)
+    MX.eval(layer.mlp.call(x), attention.call(x))
+
+    calls = []
+    attention.q_proj.define_singleton_method(:call) do |input|
+      calls << :project
+      super(input) + 0.125
+    end
+    attention.q_norm.define_singleton_method(:call) do |input|
+      calls << input.shape
+      super(input)
+    end
+    actual = attention.call(x)
+    assert_equal [:project, [1, 1, 4, 32]], calls
+    assert_same_tensor reference_attention(attention, x), actual
+
+    up = MlxLm::Tuner::LoRALinear.from_base(layer.mlp.up_proj, r: 2)
+    up.lora_b = MX.ones_like(up.lora_b) * 0.125
+    layer.mlp.up_proj = up
+    assert_same_tensor reference_mlp(layer.mlp, x), layer.mlp.call(x)
+  end
+
+  def test_bias_mixed_quantization_and_other_activations
+    layer = build_layer(Llama, attention_bias: true, mlp_bias: true)
+    x = hidden(1, 1)
+    assert_same_tensor reference_attention(layer.self_attn, x), layer.self_attn.call(x)
+    assert_same_tensor reference_mlp(layer.mlp, x), layer.mlp.call(x)
+
+    mlp = build_layer(Qwen3, quantized: true).mlp
+    mlp.up_proj = MLX::NN::QuantizedLinear.new(64, 128, bias: false, group_size: 32, bits: 8)
+    assert_same_tensor reference_mlp(mlp, x), mlp.call(x)
+
+    mlp = Models::Shared::GatedMLP.new(64, 128, activation: :gelu)
+    expected = mlp.down_proj.call(MLX::NN.gelu(mlp.gate_proj.call(x)) * mlp.up_proj.call(x))
+    assert_same_tensor expected, mlp.call(x)
+  end
+
+  def test_swiglu_varied_shapes_and_mlp_gradients
+    [[1, 1, 32], [2, 5, 64], [1, 2, 3, 16]].each do |shape|
+      gate = MX.ones(shape)
+      x = gate * 0.25
+      assert_same_tensor MLX::NN.silu(gate) * x, Models::Activations.swiglu(gate, x)
+    end
+
+    x = hidden(1, 1)
+    mlp = build_layer(Llama).mlp
+    MX.eval(mlp.call(x))
+    expected = MX.grad(->(input) { reference_mlp(mlp, input).sum }).call(x)
+    actual = MX.grad(->(input) { mlp.call(input).sum }).call(x)
+    assert_same_tensor expected, actual
+  end
+
+  private
+
+  def build_layer(family, quantized: false, dtype: MX.float32, **options)
+    args = family::ModelArgs.new(hidden_size: 64, intermediate_size: 128, head_dim: 32,
+                                 num_attention_heads: 4, num_key_value_heads: 2,
+                                 num_hidden_layers: 1, vocab_size: 64, **options)
+    model = family::Model.new(args)
+    MlxLm::Quantize.quantize_model(model, nil, bits: 4, group_size: 64) if quantized
+    model.set_dtype(dtype)
+    model.eval
+    model.layers.first
+  end
+
+  def hidden(batch, length)
+    count = batch * length * 64
+    MX.arange(count, dtype: MX.float32).reshape(batch, length, 64) / count
+  end
+
+  def reference_attention(attention, x, mask = nil, cache = nil)
+    batch, length, = x.shape
+    q = attention.q_proj.call(x).reshape(batch, length, 4, 32)
+    k = attention.k_proj.call(x).reshape(batch, length, 2, 32)
+    v = attention.v_proj.call(x).reshape(batch, length, 2, 32)
+    if attention.is_a?(Qwen3::Attention)
+      q = attention.q_norm.call(q)
+      k = attention.k_norm.call(k)
+    end
+    q = attention.rope.call(q.transpose(0, 2, 1, 3), offset: cache&.offset || 0)
+    k = attention.rope.call(k.transpose(0, 2, 1, 3), offset: cache&.offset || 0)
+    v = v.transpose(0, 2, 1, 3)
+    k, v = cache.update_and_fetch(k, v) if cache
+    out = Models.scaled_dot_product_attention(q, k, v, cache: cache, scale: 32**-0.5, mask: mask)
+    attention.o_proj.call(out.transpose(0, 2, 1, 3).reshape(batch, length, 128))
+  end
+
+  def reference_mlp(mlp, x)
+    gate = mlp.gate_proj.call(x)
+    up = mlp.up_proj.call(x)
+    mlp.down_proj.call(Models::Activations.swiglu(gate, up))
+  end
+
+  def assert_same_tensor(expected, actual)
+    assert_equal expected.dtype, actual.dtype
+    assert MX.array_equal(expected, actual), -> { "Maximum error #{MX.abs(expected - actual).max.item}" }
+  end
+end

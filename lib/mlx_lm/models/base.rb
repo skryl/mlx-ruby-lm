@@ -26,7 +26,7 @@ module MlxLm
     end
 
     def create_attention_mask(h, cache = nil, window_size: nil, return_array: false)
-      n = h.shape[1]
+      n = h.respond_to?(:shape_at) ? h.shape_at(1) : h.shape[1]
       if cache.respond_to?(:make_mask)
         return cache.make_mask(n, return_array: return_array, window_size: window_size)
       end
@@ -37,7 +37,9 @@ module MlxLm
     end
 
     def create_ssm_mask(h, cache = nil)
-      cache.make_mask(h.shape[1]) if cache.respond_to?(:make_mask)
+      return unless cache.respond_to?(:make_mask)
+
+      cache.make_mask(h.respond_to?(:shape_at) ? h.shape_at(1) : h.shape[1])
     end
 
     def scaled_dot_product_attention(queries, keys, values, cache: nil, scale:, mask: nil, sinks: nil)

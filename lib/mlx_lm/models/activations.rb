@@ -1,15 +1,30 @@
+# frozen_string_literal: true
+
 module MlxLm
   module Models
     module Activations
+      COMPILE_DISABLED = ENV.key?("MLX_DISABLE_COMPILE")
+      private_constant :COMPILE_DISABLED
+
       module_function
 
+      # Fusing on CPU would require a working JIT toolchain on the host.
+      def compile_on_gpu?
+        !COMPILE_DISABLED && MLX::Core.default_device.type == :gpu
+      end
+
       def swiglu(gate, x)
-        MLX::NN.silu(gate) * x
+        return MLX::NN.silu(gate) * x unless compile_on_gpu?
+
+        # Inputs and output are flat tensors, so we can skip PyTree traversal
+        # and use the same shapeless trace for prefill, decode and MoE gates.
+        @swiglu ||= MLX::Core.native_compile(->(g, v) { MLX::NN.silu(g) * v }, nil, nil, true)
+        @swiglu.call(gate, x)
       end
 
       def precise_swiglu(h, gate, x)
         mx = MLX::Core
-        (MLX::NN.silu(gate.astype(mx.float32)) * x.astype(mx.float32)).astype(h.dtype)
+        swiglu(gate.astype(mx.float32), x.astype(mx.float32)).astype(h.dtype)
       end
 
       def swiglu_oai(gate, x, alpha: 1.702, limit: 7.0)

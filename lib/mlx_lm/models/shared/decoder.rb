@@ -3,6 +3,7 @@
 require_relative "../../model_args"
 require_relative "../../models"
 require_relative "../cache"
+require_relative "projections"
 
 module MlxLm
   module Models
@@ -10,13 +11,15 @@ module MlxLm
       class GatedMLP < MLX::NN::Module
         def initialize(dim, hidden_dim, bias: false, activation: :silu)
           super()
-          @activation = MLX::NN.method(activation)
+          @activation = MLX::NN.method(activation) unless activation == :silu
           self.gate_proj = MLX::NN::Linear.new(dim, hidden_dim, bias: bias)
           self.up_proj = MLX::NN::Linear.new(dim, hidden_dim, bias: bias)
           self.down_proj = MLX::NN::Linear.new(hidden_dim, dim, bias: bias)
         end
 
         def call(x)
+          return Projections.gated_mlp(x, gate_proj, up_proj, down_proj) unless @activation
+
           down_proj.call(@activation.call(gate_proj.call(x)) * up_proj.call(x))
         end
       end
