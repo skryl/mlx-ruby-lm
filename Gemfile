@@ -4,4 +4,4 @@ gemspec glob: "*.gemspec"
 
 # Build the native extension at the exact revision recorded by the mlx-ruby gitlink.
 gem "mlx", git: "https://github.com/skryl/mlx-ruby.git",
-           ref: "47ca3d6e4c53641fdee91c3389404bd049b5d599", submodules: true
+           ref: "93604577173907696d1614694b4afb8dd5c99523", submodules: true
