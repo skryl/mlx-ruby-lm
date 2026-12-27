@@ -46,6 +46,10 @@ module MlxLm
       if cache && cache.instance_of?(KVCache) && MLX::Core::Fast.respond_to?(:prefix_attention) &&
          !cache.respond_to?(:bits) && cache.method(:update_and_fetch).owner == KVCache &&
          cache.method(:keys_and_values).owner == KVCache && keys.size.positive?
+        if cache.respond_to?(:try_update_attention) && cache.singleton_methods.empty?
+          result = cache.try_update_attention(queries, keys, values, scale, mask, sinks)
+          return result if result
+        end
         keys, values = cache.update_and_fetch(keys, values, prefix: false)
         return MLX::Core::Fast.prefix_attention(
           queries, keys, values, cache.offset, scale: scale, mask: mask, sinks: sinks

@@ -35,6 +35,32 @@ class CacheAttentionTest < Minitest::Test
     end
   end
 
+  def test_capacity_fit_updates_keep_buffer_identity_and_pending_views
+    cache = MlxLm::KVCache.new
+    x = MX.ones([1, 1, 2, 8])
+    Models.update_and_attend(x, x, x, cache: cache, scale: 0.35)
+    keys, values = cache.keys, cache.values
+    old_keys, old_values = cache.keys_and_values
+    cache.trim(1)
+    result = Models.update_and_attend(x, x + 1, x + 2, cache: cache, scale: 0.35)
+    MX.eval(result)
+    assert_same keys, cache.keys
+    assert_same values, cache.values
+    assert_equal 3, cache.offset
+    assert MX.array_equal(old_keys, x)
+    assert MX.array_equal(old_values, x)
+    assert MX.array_equal(keys[:ellipsis, 1...3, :all], x + 1)
+    assert MX.array_equal(values[:ellipsis, 1...3, :all], x + 2)
+
+    calls = []
+    cache.define_singleton_method(:append) do |*args|
+      calls << args.last
+      super(*args)
+    end
+    Models.update_and_attend(x, x, x, cache: cache, scale: 0.35)
+    assert_equal [5, 5], calls
+  end
+
   def test_custom_update_and_prefix_hooks_still_run
     x = MX.ones([1, 1, 3, 16])
     cache = MlxLm::KVCache.new

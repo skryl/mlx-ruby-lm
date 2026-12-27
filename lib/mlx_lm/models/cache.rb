@@ -93,6 +93,17 @@ module MlxLm
       prefix ? keys_and_values : [@keys, @values]
     end
 
+    if MLX::Core::Fast.respond_to?(:try_prefix_update_attention!)
+      def try_update_attention(queries, keys, values, scale, mask, sinks)
+        return unless @keys && @values && !frozen?
+        result = MLX::Core::Fast.try_prefix_update_attention!(
+          queries, keys, values, @keys, @values, @offset, scale: scale, mask: mask, sinks: sinks
+        )
+        @offset += keys.shape_at(2) if result
+        result
+      end
+    end
+
     def keys_and_values
       [prefix(@keys, @offset), prefix(@values, @offset)]
     end
