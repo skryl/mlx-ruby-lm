@@ -9,6 +9,22 @@ class GatedDeltaActivationsParityTest < Minitest::Test
     @mx = MLX::Core
   end
 
+  def test_xielu_uses_live_parameters_for_different_lengths_and_gradients
+    layer = MlxLm::Models::Activations::XieLU.new
+    @mx.eval(layer.call(@mx.ones([1, 1, 4])))
+    layer.alpha_p = @mx.array(0.4)
+    layer.alpha_n = @mx.array(-0.2)
+    layer.beta = @mx.array(0.125)
+    [1, 5].each do |length|
+      x = @mx.arange(0, length * 4, 1, @mx.float32).reshape(1, length, 4) / 4 + 0.5
+      expected = MLX::NN.softplus(layer.alpha_p) * x.square + layer.beta * x
+      assert_operator (layer.call(x) - expected).abs.max.item, :<, 1e-5
+      dx = @mx.grad(->(value) { layer.call(value).sum }).call(x)
+      gradient = MLX::NN.softplus(layer.alpha_p) * x * 2 + layer.beta
+      assert_operator (dx - gradient).abs.max.item, :<, 1e-5
+    end
+  end
+
   def test_swiglu_xielu_and_xielu_module_match_python
     x = @mx.array([[-2.0, -0.5, 0.0, 1.5]], dtype: @mx.float32)
     gate = @mx.array([[0.25, -1.0, 0.5, 2.0]], dtype: @mx.float32)

@@ -47,16 +47,27 @@ module MlxLm
       end
 
       def xielu(x, alpha_p, alpha_n, beta, eps)
+        if compile_on_gpu? && [alpha_p, alpha_n, beta, eps].all? { |a| a.is_a?(MLX::Core::Array) }
+          @xielu ||= MLX::Core.native_compile(method(:xielu_ops), nil, nil, true)
+          return @xielu.call(x, alpha_p, alpha_n, beta, eps)
+        end
+
+        xielu_ops(x, alpha_p, alpha_n, beta, eps)
+      end
+
+      def xielu_ops(x, alpha_p, alpha_n, beta, eps)
         mx = MLX::Core
         alpha_p = MLX::NN.softplus(alpha_p)
         alpha_n = beta + MLX::NN.softplus(alpha_n)
 
+        linear = beta * x
         mx.where(
           mx.greater(x, 0.0),
-          alpha_p * mx.square(x) + beta * x,
-          (mx.expm1(mx.minimum(x, eps)) - x) * alpha_n + beta * x
+          alpha_p * mx.square(x) + linear,
+          (mx.expm1(mx.minimum(x, eps)) - x) * alpha_n + linear
         )
       end
+      private_class_method :xielu_ops
 
       class XieLU < MLX::NN::Module
         def initialize(
