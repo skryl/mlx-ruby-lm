@@ -124,6 +124,8 @@ module MlxLm
       end
 
       class YoutuLLMMLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(config)
           super()
           self.gate_proj = MLX::NN::Linear.new(

@@ -9,6 +9,8 @@ module MlxLm
   module Models
     module Shared
       class GatedMLP < MLX::NN::Module
+        include LayerReaders::GatedMLP
+
         SILU = MLX::NN.method(:silu)
         private_constant :SILU
 
@@ -29,6 +31,8 @@ module MlxLm
 
       # Grouped-query attention with per-head query and key normalization.
       class QKNormAttention < MLX::NN::Module
+        include LayerReaders::Attention
+
         attr_reader :n_heads, :n_kv_heads, :head_dim
 
         def initialize(args, heads: args.num_attention_heads, qkv_bias: false,
@@ -107,6 +111,8 @@ module MlxLm
       end
 
       class PreNormBlock < MLX::NN::Module
+        include LayerReaders::PreNorm
+
         def initialize(args, attention, mlp, attention_name: :self_attn)
           super()
           @attention_name = attention_name

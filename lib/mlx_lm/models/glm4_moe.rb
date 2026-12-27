@@ -113,6 +113,8 @@ module MlxLm
       end
 
       class MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(config, hidden_size: nil, intermediate_size: nil)
           super()
           hidden_size ||= config.hidden_size

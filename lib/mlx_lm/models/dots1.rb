@@ -128,6 +128,8 @@ module MlxLm
       end
 
       class Dots1MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(args, hidden_size: nil, intermediate_size: nil)
           super()
           @hidden_size = hidden_size || args.hidden_size

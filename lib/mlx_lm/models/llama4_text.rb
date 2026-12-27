@@ -93,6 +93,8 @@ module MlxLm
       end
 
       class MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(dim, intermediate_size)
           super()
           self.gate_proj = MLX::NN::Linear.new(dim, intermediate_size, bias: false)

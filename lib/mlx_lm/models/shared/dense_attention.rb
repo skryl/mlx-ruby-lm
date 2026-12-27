@@ -8,7 +8,11 @@ module MlxLm
     module Shared
       # Standard grouped-query attention used by Llama and Qwen3.
       module DenseAttention
+        include LayerReaders::Attention
+
         attr_reader :n_heads, :n_kv_heads, :head_dim, :scale, :normalize_qk
+
+        def rope = @state.fetch("rope") { super }
 
         def call(x, mask: nil, cache: nil)
           mx = MLX::Core

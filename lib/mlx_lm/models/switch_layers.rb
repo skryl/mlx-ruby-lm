@@ -1,4 +1,5 @@
 require_relative "activations"
+require_relative "shared/layer_readers"
 
 module MlxLm
   module Models
@@ -250,6 +251,8 @@ module MlxLm
       # SwitchGLU: batched expert MLP with SwiGLU activation using SwitchLinear.
       # Replaces per-token expert routing loops with gather_mm for ONNX traceability.
       class SwitchGLU < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(input_dims, hidden_dims, num_experts, activation: nil, bias: false)
           super()
           self.activation = activation || SwiGLU.new

@@ -61,6 +61,8 @@ module MlxLm
       end
 
       class MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(dim, hidden_dim, bias: false)
           super()
           self.gate_proj = MLX::NN::Linear.new(dim, hidden_dim, bias: bias)
@@ -74,6 +76,8 @@ module MlxLm
       end
 
       class TransformerBlock < MLX::NN::Module
+        include Shared::LayerReaders::DenseBlock
+
         def initialize(args)
           super()
           self.self_attn = Attention.new(args)

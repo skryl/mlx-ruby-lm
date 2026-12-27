@@ -57,6 +57,8 @@ module MlxLm
       end
 
       class MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(args)
           super()
           dim = args.hidden_size
@@ -73,6 +75,8 @@ module MlxLm
       end
 
       class TransformerBlock < MLX::NN::Module
+        include Shared::LayerReaders::DenseBlock
+
         def initialize(args)
           super()
           self.self_attn = Attention.new(args)

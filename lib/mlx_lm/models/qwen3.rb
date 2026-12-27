@@ -33,6 +33,7 @@ module MlxLm
 
       class Attention < MLX::NN::Module
         include Shared::DenseAttention
+        include Shared::LayerReaders::QKNorm
 
         attr_accessor :n_heads, :n_kv_heads
 
@@ -64,6 +65,8 @@ module MlxLm
       end
 
       class MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(dim, hidden_dim)
           super()
           self.gate_proj = MLX::NN::Linear.new(dim, hidden_dim, bias: false)
@@ -77,6 +80,8 @@ module MlxLm
       end
 
       class TransformerBlock < MLX::NN::Module
+        include Shared::LayerReaders::DenseBlock
+
         def initialize(args)
           super()
           self.self_attn = Attention.new(args)

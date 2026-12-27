@@ -93,6 +93,8 @@ module MlxLm
       end
 
       class Telechat3MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(args)
           super()
           self.gate_proj = MLX::NN::Linear.new(

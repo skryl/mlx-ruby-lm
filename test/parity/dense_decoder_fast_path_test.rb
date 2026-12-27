@@ -75,6 +75,31 @@ class DenseDecoderFastPathTest < Minitest::Test
     assert_equal %i[input_layernorm self_attn post_attention_layernorm mlp], calls
   end
 
+  def test_required_layer_readers_follow_replacements_without_adding_optional_children
+    layer = build_layer(Llama)
+    replacement = build_layer(Llama)
+    layer[:self_attn] = replacement.self_attn
+    assert_same replacement.self_attn, layer.self_attn
+    layer.mlp.state["up_proj"] = replacement.mlp.up_proj
+    assert_same replacement.mlp.up_proj, layer.mlp.up_proj
+    layer.mlp.gate_proj = replacement.mlp.gate_proj
+    assert_same replacement.mlp.gate_proj, layer.mlp.gate_proj
+
+    refute_respond_to layer.self_attn, :q_norm
+    refute_respond_to layer.self_attn, :k_norm
+    attention = Models::Shared::QKNormAttention.new(
+      Qwen3::ModelArgs.new(hidden_size: 64, num_attention_heads: 4, num_key_value_heads: 2, head_dim: 32),
+      norm: nil
+    )
+    refute_respond_to attention, :q_norm
+    refute_respond_to attention, :k_norm
+    refute_respond_to attention, :rope
+
+    callable = ->(x) { x }
+    layer.mlp = callable
+    assert_same callable, layer.mlp
+  end
+
   def test_decoder_block_traces_preserve_gradients
     layer = build_layer(Qwen3)
     x = hidden(1, 3)

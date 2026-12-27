@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../activations"
+require_relative "layer_readers"
 
 module MlxLm
   module Models

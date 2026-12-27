@@ -63,6 +63,8 @@ module MlxLm
       end
 
       class DeepseekMLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(dim, hidden_dim)
           super()
           self.gate_proj = MLX::NN::Linear.new(dim, hidden_dim, bias: false)
@@ -121,6 +123,8 @@ module MlxLm
       end
 
       class DecoderLayer < MLX::NN::Module
+        include Shared::LayerReaders::DenseBlock
+
         def initialize(args, layer_idx)
           super()
           self.self_attn = Attention.new(args)

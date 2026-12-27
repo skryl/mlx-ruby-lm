@@ -109,6 +109,8 @@ module MlxLm
       end
 
       class Olmo3MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(args)
           super()
           self.gate_proj = MLX::NN::Linear.new(args.hidden_size, args.intermediate_size, bias: false)

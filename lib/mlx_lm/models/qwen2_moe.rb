@@ -46,6 +46,8 @@ module MlxLm
       end
 
       class SharedExpertMLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(dim, hidden_dim)
           super()
           self.gate_proj = MLX::NN::Linear.new(dim, hidden_dim, bias: false)

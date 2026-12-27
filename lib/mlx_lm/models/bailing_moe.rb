@@ -82,6 +82,8 @@ module MlxLm
       end
 
       class BailingMoeMLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(args, intermediate_size: nil)
           super()
           hidden_dim = intermediate_size || args.intermediate_size
