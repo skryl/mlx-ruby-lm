@@ -62,6 +62,24 @@ class SwitchGluTest < Minitest::Test
     assert_close reference(layer, x, indices), layer.call(x, indices)
   end
 
+  def test_group_selection_keeps_live_bias_separate_from_normalized_scores
+    router = MlxLm::Models::Shared::Experts
+    scores = MX.array([[0.3, 0.4, 0.2, 0.1]])
+    bias = MX.array([-2.0, -3.0, -1.0, -1.0])
+    options = {n_group: 2, topk_group: 1, normalize: true, epsilon: 0.125}
+    [nil, bias, nil].each do |correction|
+      indices, values = router.select(scores, 2, bias: correction, **options)
+      selected = correction ? [2, 3] : [0, 1]
+      assert_equal selected, indices.to_a.first.sort
+      denominator = selected.sum { |i| scores.to_a.first[i] } + options[:epsilon]
+      indices.to_a.first.zip(values.to_a.first).each do |i, value|
+        assert_in_delta scores.to_a.first[i] / denominator, value, 1e-6
+      end
+    end
+    grad = MX.grad(->(input) { router.select(input, 2, bias: bias).last.sum }).call(scores)
+    assert_close MX.array([[0.0, 0.0, 1.0, 1.0]]), grad
+  end
+
   def test_input_gradients
     layer = build
     x, indices = inputs(1, 5)

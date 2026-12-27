@@ -152,6 +152,26 @@ module MlxLm
         end
       end
 
+      # Gather and partition operations depend on token counts. Keep a
+      # separate decode trace and only the latest prompt shape for each
+      # routing configuration. No unbounded cache of variable prompt lengths.
+      class RoutingTraces
+        def initialize(trace)
+          @trace = trace
+        end
+
+        def compiled(routes)
+          shape = routes.shape
+          return @decode ||= MLX::Core.native_compile(@trace) if routes.size == shape.last
+
+          if shape != @shape
+            @prefill = MLX::Core.native_compile(@trace)
+            @shape = shape
+          end
+          @prefill
+        end
+      end
+
       # Trace the standard routed SwiGLU once across compatible layers.
       # No modules or parameters are retained. Quantized metadata is supplied
       # alongside the three live weights on every call.
@@ -193,10 +213,11 @@ module MlxLm
         def initialize(group, bits)
           @group = group
           @bits = bits
+          @traces = RoutingTraces.new(method(:trace))
         end
 
         def call(x, indices, gate, up, down)
-          graph = compiled(indices)
+          graph = @traces.compiled(indices)
           return graph.call(x, indices, gate.weight, up.weight, down.weight) unless @group
 
           graph.call(x, indices, gate.weight, gate.scales, gate["biases"],
@@ -204,20 +225,6 @@ module MlxLm
         end
 
         private
-
-        # gather_mm builds implicit input indices from the shape. Retain a
-        # decode trace and only the latest prompt shape, never a shapeless
-        # trace or an ever-growing cache of variable prompt lengths.
-        def compiled(indices)
-          shape = indices.shape
-          return @decode ||= MLX::Core.native_compile(method(:trace)) if indices.size == shape.last
-
-          if shape != @shape
-            @prefill = MLX::Core.native_compile(method(:trace))
-            @shape = shape
-          end
-          @prefill
-        end
 
         def trace(x, indices, *params)
           gate, up, down = params.each_slice(@group ? 3 : 1).to_a
