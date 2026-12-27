@@ -115,7 +115,7 @@ module MlxLm
         end
 
         def self.original_forward?(klass)
-          @forwards[klass] == forward(klass)
+          @forwards && @forwards[klass] == forward(klass)
         rescue NameError
           false
         end
