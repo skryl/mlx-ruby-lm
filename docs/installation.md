@@ -2,7 +2,7 @@
 
 [Documentation index](index.md)
 
-Use the [source checkout](#develop-and-test) while 0.33.0 awaits publication. After both gems are published, [install from RubyGems](#install-from-rubygems) in an application. The package name is `mlx-ruby-lm`. Ruby code uses `require "mlx_lm"`.
+[Install from RubyGems](#install-from-rubygems) to use the library in an application. Use a [source checkout](#develop-and-test) to work on the library itself. The package name is `mlx-ruby-lm`. Ruby code uses `require "mlx_lm"`.
 
 ## Requirements
 
@@ -46,7 +46,7 @@ Keep the extracted helper available through the install. Repeat the exports when
 
 ## Install from RubyGems
 
-Once this version is published, add it to your project or install it with `gem install mlx-ruby-lm -v 0.33.0`. The gemspec resolves the compatible MLX runtime automatically.
+Install [mlx-ruby-lm 0.33.0](https://rubygems.org/gems/mlx-ruby-lm/versions/0.33.0) with `gem install mlx-ruby-lm -v 0.33.0`. The gemspec resolves the compatible [MLX runtime](https://rubygems.org/gems/mlx/versions/0.33.0) automatically. For a Bundler project, use this Gemfile.
 
 ```ruby
 source "https://rubygems.org"
@@ -105,10 +105,10 @@ MLX_DEFAULT_DEVICE=gpu bundle exec ruby -e '
 
 ## Develop and test
 
-The two first-level submodules pin the Python model reference and Ruby binding source. Bundler builds the exact Git revision of the binding with its native submodules. Before the 0.33.0 merge, use the update branch shown below. Once merged, omit `--branch update/mlx-0.33.0` to use the default branch.
+The two first-level submodules pin the Python model reference and Ruby binding source. Bundler builds the exact Git revision of the binding with its native submodules. The command below checks out `main`. Add `--branch v0.33.0` after `git clone` to reproduce the release.
 
 ```bash
-git clone --branch update/mlx-0.33.0 https://github.com/skryl/mlx-ruby-lm.git
+git clone https://github.com/skryl/mlx-ruby-lm.git
 cd mlx-ruby-lm
 git submodule update --init
 ```

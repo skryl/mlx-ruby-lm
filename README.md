@@ -8,13 +8,13 @@ Version 0.33.0 targets **MLX Ruby 0.33.0** and the released [MLX LM 0.32.2](http
 
 ## Installation
 
-Use Ruby 3.4 or newer. On Ruby 4.1, [prepare the Rust extensions](docs/installation.md#native-gems-on-ruby-41) first. For the RubyGems release, add this line to your Gemfile and run `bundle install`.
+Use Ruby 3.4 or newer. On Ruby 4.1, [prepare the Rust extensions](docs/installation.md#native-gems-on-ruby-41) first. To install [0.33.0 from RubyGems](https://rubygems.org/gems/mlx-ruby-lm/versions/0.33.0), run `gem install mlx-ruby-lm -v 0.33.0`. For a Bundler project, add this line to your Gemfile and run `bundle install`.
 
 ```ruby
 gem "mlx-ruby-lm", "~> 0.33.0"
 ```
 
-To test the source tree before publication, follow the [development checkout instructions](docs/installation.md#develop-and-test). The checkout pins an exact revision of MLX Ruby 0.33.0.
+The gem installs a compatible MLX Ruby runtime automatically. A [development checkout](docs/installation.md#develop-and-test) pins an exact revision of MLX Ruby 0.33.0.
 
 The MLX extension builds native code. Read the [installation guide](docs/installation.md) for build prerequisites, GPU selection and the optional Python dependencies. Ruby loads local safetensors and `tokenizer.json` directly. A cached Hugging Face repository ID works offline. Use `download: true` to invoke the optional `hf` command.
 
