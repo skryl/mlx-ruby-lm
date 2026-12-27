@@ -66,7 +66,8 @@ module MlxLm
         CONFIGS = [NemotronNas::AttentionConfig, NemotronNas::FFNConfig, NemotronNas::BlockConfig].freeze
 
         def self.install(registry)
-          return unless MX.respond_to?(:compile_key) && MX.respond_to?(:capture_guard)
+          return unless MX.respond_to?(:compile_key) && MX.respond_to?(:capture_guard) &&
+            MX::Fast.respond_to?(:compile_graph)
 
           @models = {}
           registry.each_value do |klass, _|
@@ -129,8 +130,6 @@ module MlxLm
           return if model.frozen? || !@models.key?(model.class)
 
           device = MX.default_device
-          return unless device.type == :gpu || MX::Fast.respond_to?(:compile_graph)
-
           if !plan || !plan.owner?(model)
             plan = new(model)
             model.instance_variable_set(:@_inference_plan, plan)
@@ -191,11 +190,9 @@ module MlxLm
             return unless (@guard = MX.capture_guard(objects.keys))
 
             @weights = objects.keys.grep(MX::Array)
-            graph = if device.type == :gpu
-              MX.native_compile(method(:trace), nil, nil, false)
-            else
-              MX::Fast.compile_graph(method(:trace))
-            end
+            # Replay fixed tensor slots on either device. Metal benefits from
+            # kernel fusion. CPU keeps the native eager RoPE and RMSNorm ops.
+            graph = MX::Fast.compile_graph(method(:trace), fuse: device.type == :gpu)
             result = graph.call(x, *@weights)
             @graph = graph
             @unsupported = false
