@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "activations"
 require_relative "shared/decoder"
 
 module MlxLm
@@ -123,7 +124,7 @@ module MlxLm
         def call(inputs, cache: nil, input_embeddings: nil)
           out = super * args.output_multiplier
           cap = args.final_logit_softcapping
-          MLX::Core.tanh(out / cap) * cap
+          Activations.softcap(out, cap)
         end
 
         def sanitize(weights)

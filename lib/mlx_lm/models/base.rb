@@ -26,7 +26,7 @@ module MlxLm
     end
 
     def create_attention_mask(h, cache = nil, window_size: nil, return_array: false)
-      n = h.shape[1]
+      n = h.respond_to?(:shape_at) ? h.shape_at(1) : h.shape[1]
       if cache.respond_to?(:make_mask)
         return cache.make_mask(n, return_array: return_array, window_size: window_size)
       end
@@ -37,7 +37,27 @@ module MlxLm
     end
 
     def create_ssm_mask(h, cache = nil)
-      cache.make_mask(h.shape[1]) if cache.respond_to?(:make_mask)
+      return unless cache.respond_to?(:make_mask)
+
+      cache.make_mask(h.respond_to?(:shape_at) ? h.shape_at(1) : h.shape[1])
+    end
+
+    def update_and_attend(queries, keys, values, cache:, scale:, mask: nil, sinks: nil)
+      if cache && cache.instance_of?(KVCache) && MLX::Core::Fast.respond_to?(:prefix_attention) &&
+         !cache.respond_to?(:bits) && cache.method(:update_and_fetch).owner == KVCache &&
+         cache.method(:keys_and_values).owner == KVCache && keys.size.positive?
+        if cache.respond_to?(:try_update_attention) && cache.singleton_methods.empty?
+          result = cache.try_update_attention(queries, keys, values, scale, mask, sinks)
+          return result if result
+        end
+        keys, values = cache.update_and_fetch(keys, values, prefix: false)
+        return MLX::Core::Fast.prefix_attention(
+          queries, keys, values, cache.offset, scale: scale, mask: mask, sinks: sinks
+        )
+      end
+
+      keys, values = cache.update_and_fetch(keys, values) if cache
+      scaled_dot_product_attention(queries, keys, values, cache: cache, scale: scale, mask: mask, sinks: sinks)
     end
 
     def scaled_dot_product_attention(queries, keys, values, cache: nil, scale:, mask: nil, sinks: nil)

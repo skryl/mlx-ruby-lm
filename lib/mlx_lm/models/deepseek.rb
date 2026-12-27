@@ -1,3 +1,7 @@
+require_relative "shared/dense_block"
+require_relative "shared/projections"
+require_relative "shared/experts"
+
 module MlxLm
   module Models
     module DeepSeek
@@ -28,6 +32,8 @@ module MlxLm
       end
 
       class Attention < MLX::NN::Module
+        include Shared::DenseAttention
+
         def initialize(args)
           super()
           dim = args.hidden_size
@@ -54,30 +60,11 @@ module MlxLm
             scale: rope_scale
           )
         end
-
-        def call(x, mask: nil, cache: nil)
-          b, l, _d = x.shape
-
-          queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
-          keys = k_proj.call(x).reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
-          values = v_proj.call(x).reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
-
-          if cache
-            queries = rope.call(queries, offset: cache.offset)
-            keys = rope.call(keys, offset: cache.offset)
-            keys, values = cache.update_and_fetch(keys, values)
-          else
-            queries = rope.call(queries)
-            keys = rope.call(keys)
-          end
-
-          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
-          output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
-          o_proj.call(output)
-        end
       end
 
       class DeepseekMLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(dim, hidden_dim)
           super()
           self.gate_proj = MLX::NN::Linear.new(dim, hidden_dim, bias: false)
@@ -86,7 +73,7 @@ module MlxLm
         end
 
         def call(x)
-          down_proj.call(MLX::NN.silu(gate_proj.call(x)) * up_proj.call(x))
+          Shared::Projections.gated_mlp(x, gate_proj, up_proj, down_proj)
         end
       end
 
@@ -101,12 +88,7 @@ module MlxLm
           mx = MLX::Core
           gates = mx.matmul(x, mx.transpose(weight))
           scores = mx.softmax(gates.astype(mx.float32), -1).astype(gates.dtype)
-          k = @top_k
-          inds = mx.stop_gradient(mx.argpartition(scores * -1.0, k - 1, -1))
-          take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-          inds = mx.take(inds, take_ids, -1)
-          scores = mx.take_along_axis(scores, inds, -1)
-          [inds, scores]
+          Shared::Experts.select(scores, @top_k)
         end
       end
 
@@ -141,6 +123,8 @@ module MlxLm
       end
 
       class DecoderLayer < MLX::NN::Module
+        include Shared::LayerReaders::DenseBlock
+
         def initialize(args, layer_idx)
           super()
           self.self_attn = Attention.new(args)
@@ -160,10 +144,7 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          r = self_attn.call(input_layernorm.call(x), mask: mask, cache: cache)
-          h = x + r
-          r = mlp.call(post_attention_layernorm.call(h))
-          h + r
+          Shared::DenseBlock.call(self, x, Attention, DeepseekMLP, mask, cache)
         end
       end
 

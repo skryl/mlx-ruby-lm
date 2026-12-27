@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "activations"
 require_relative "../model_args"
 require_relative "../models"
 require_relative "base"
@@ -93,7 +94,7 @@ module MlxLm
         end
 
         def call(x)
-          w2.call(MLX::NN.silu(w1.call(x)) * w3.call(x))
+          w2.call(Activations.swiglu(w1.call(x), w3.call(x)))
         end
       end
 

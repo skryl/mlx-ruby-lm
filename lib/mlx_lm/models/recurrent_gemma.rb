@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "activations"
 require_relative "cache"
+require_relative "shared/recurrent"
 
 module MlxLm
   module Models
@@ -61,8 +63,9 @@ module MlxLm
           mx = MLX::Core
           b, l, _ = x.shape
 
-          gate_x = _apply_block_linear(x, input_gate_weight, input_gate_bias, batch: b, seq: l)
-          gate_a = _apply_block_linear(x, recurrent_gate_weight, recurrent_gate_bias, batch: b, seq: l)
+          heads = x.reshape(b, l, @num_heads, @head_dim).swapaxes(1, 2)
+          gate_x = _apply_block_linear(heads, input_gate_weight, input_gate_bias, batch: b, seq: l)
+          gate_a = _apply_block_linear(heads, recurrent_gate_weight, recurrent_gate_bias, batch: b, seq: l)
 
           log_a = -8.0 * gate_a * MLX::NN.softplus(recurrent_param)
           a = mx.exp(log_a)
@@ -81,44 +84,15 @@ module MlxLm
           end
 
           normalized_x = gated_x * multiplier.astype(x.dtype)
-          _rnn_scan(normalized_x, a, cache)
+          Shared::Recurrent.affine_scan(normalized_x, a, cache)
         end
 
         private
 
         def _apply_block_linear(h, w, b, batch:, seq:)
           mx = MLX::Core
-          h = h.reshape([batch, seq, @num_heads, @head_dim]).transpose([0, 2, 1, 3])
-          h = mx.matmul(h, w).transpose([0, 2, 1, 3]) + b
-          mx.sigmoid(h.reshape([batch, seq, @width]))
-        end
-
-        def _rnn_scan(x, a, h0)
-          mx = MLX::Core
-          b, l, d = x.shape
-
-          if l == 1
-            if h0.nil?
-              return x, _slice_step(x, 0)
-            end
-
-            y = a * mx.expand_dims(h0, 1) + x
-            return y, _slice_step(y, 0)
-          end
-
-          h_t = h0 || mx.zeros([b, d], x.dtype)
-          ys = []
-          l.times do |t|
-            h_t = _slice_step(a, t) * h_t + _slice_step(x, t)
-            ys << h_t
-          end
-          [mx.stack(ys, 1), h_t]
-        end
-
-        def _slice_step(array, idx)
-          mx = MLX::Core
-          idx_arr = mx.array([idx], dtype: mx.int32)
-          mx.squeeze(mx.take(array, idx_arr, 1), 1)
+          h = mx.matmul(h, w).swapaxes(1, 2) + b
+          mx.sigmoid(h.reshape(batch, seq, @width))
         end
       end
 
@@ -162,7 +136,7 @@ module MlxLm
 
           conv_input = x
           x = conv_1d.call(x)
-          _write_cache(cache, 0, _tail_cache(conv_input))
+          _write_cache(cache, 0, _tail_cache(conv_input)) if cache
 
           x, last_h = rg_lru.call(x, cache: rnn_cache)
           _write_cache(cache, 1, last_h)
@@ -354,7 +328,6 @@ module MlxLm
         end
 
         def call(tokens, cache: nil)
-          mx = MLX::Core
           logits = model.call(tokens, cache: cache)
           logits = if @tie_word_embeddings || lm_head.nil?
             model.embed_tokens.as_linear(logits)
@@ -363,7 +336,7 @@ module MlxLm
           end
 
           c = args.logits_soft_cap
-          logits = mx.tanh(logits / c) * c if c && c != 0
+          logits = Activations.softcap(logits, c) if c && c != 0
           logits
         end
 

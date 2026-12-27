@@ -31,23 +31,86 @@ class Rwkv7ModelRwkv7Test < Minitest::Test
     end
   end
 
-  def test_rwkv7_construct_forward_shape_sanitize_and_cache
-    args = MlxLm::Models::Rwkv7::ModelArgs.from_dict({
-      "model_type" => "rwkv7",
-      "vocab_size" => 67,
-      "hidden_size" => 32,
-      "intermediate_size" => 64,
-      "norm_eps" => 1e-5,
-      "head_dim" => 8,
-      "num_hidden_layers" => 2,
-      "a_low_rank_dim" => 8,
-      "v_low_rank_dim" => 8,
-      "gate_low_rank_dim" => 8,
-      "decay_low_rank_dim" => 8,
-      "tie_word_embeddings" => false,
-    })
+  def test_single_token_updates_use_live_inputs_and_carry
+    rwkv = MlxLm::Models::Rwkv7
+    @mx.random_seed(88)
+    [@mx.float32, @mx.float16, @mx.bfloat16].each do |dtype|
+      state = @mx.random_uniform([2, 2, 8, 8], -0.2, 0.2, @mx.float32).astype(dtype)
+      [nil, nil, @mx.array([[true], [false]])].each do |mask|
+        xs = Array.new(6) { @mx.random_uniform([2, 1, 2, 8], -0.2, 0.2, @mx.float32).astype(dtype) }
+        output, carry = rwkv.wkv7_kernel(*xs, state, mask: mask)
+        expected, updated = rwkv.wkv7_step_ops(*xs.map { |x| @mx.squeeze(x, 1) }, state)
+        updated = @mx.where(mask.reshape(2, 1, 1, 1), updated, state) if mask
+        assert_equal dtype, output.dtype
+        assert @mx.array_equal(expected.reshape(2, 1, 2, 8), output)
+        assert @mx.array_equal(updated, carry)
+        state = carry
+      end
+    end
+  end
 
-    model = MlxLm::Models::Rwkv7::Model.new(args)
+  def test_single_token_gradients_after_warmup
+    rwkv = MlxLm::Models::Rwkv7
+    @mx.random_seed(47)
+    xs = Array.new(6) { @mx.random_uniform([1, 1, 2, 8], -0.2, 0.2, @mx.float32) }
+    state = @mx.random_uniform([1, 2, 8, 8], -0.2, 0.2, @mx.float32)
+    @mx.eval(*rwkv.wkv7_kernel(*xs, state))
+    expected = @mx.grad(lambda do |initial|
+      y, updated = rwkv.wkv7_step_ops(*xs.map { |x| @mx.squeeze(x, 1) }, initial)
+      y.sum + updated.sum
+    end).call(state)
+    actual = @mx.grad(lambda do |initial|
+      y, updated = rwkv.wkv7_kernel(*xs, initial)
+      y.sum + updated.sum
+    end).call(state)
+    assert_operator (actual - expected).abs.max.item, :<, 1e-5
+  end
+
+  def test_full_width_time_mixing_gradients_match_individual_steps
+    rwkv = MlxLm::Models::Rwkv7
+    @mx.random_seed(43)
+    inputs = Array.new(6) { @mx.random_uniform([1, 3, 1, 32], -0.2, 0.2, @mx.float32) }
+    initial = @mx.random_uniform([1, 1, 32, 32], -0.2, 0.2, @mx.float32)
+    steps = lambda do |xs, state|
+      outputs = Array.new(3) do |i|
+        y, state = rwkv.wkv7_step_ops(*xs.map { |x| x[:all, i] }, state)
+        y
+      end
+      @mx.stack(outputs, 1).sum + state.sum
+    end
+    batched = lambda do |xs, state|
+      output, carry = rwkv.wkv7_kernel(*xs, state)
+      output.sum + carry.sum
+    end
+    expected, actual = [steps, batched].map do |loss|
+      @mx.grad(->(state) { loss.call(inputs, state) }).call(initial)
+    end
+    assert_operator (actual - expected).abs.max.item, :<, 1e-5
+    expected, actual = [steps, batched].map do |loss|
+      @mx.grad(->(r) { loss.call([r, *inputs.drop(1)], initial) }).call(inputs.first)
+    end
+    assert_operator (actual - expected).abs.max.item, :<, 1e-5
+  end
+
+  def test_cached_mixing_reads_updated_weights_after_warmup
+    @mx.random_seed(47)
+    model = build_model
+    tokens = @mx.array([[4, 3, 7]], dtype: @mx.int32)
+    @mx.eval(model.call(tokens[:all, 0..0], cache: model.make_cache))
+    model.layers.each do |layer|
+      attn = layer.attn
+      %w[x_r x_w x_k x_v x_a x_g k_k k_a r_k].each do |key|
+        attn[key] = @mx.random_uniform(attn[key].shape, -0.3, 0.3, @mx.float32)
+      end
+      attn.g_norm.weight = @mx.ones([4, 8], @mx.float32)
+    end
+    cache = model.make_cache
+    steps = Array.new(3) { |i| model.call(tokens[:all, i..i], cache: cache) }
+    assert_operator (model.call(tokens) - @mx.concatenate(steps, 1)).abs.max.item, :<, 1e-4
+  end
+
+  def test_rwkv7_construct_forward_shape_sanitize_and_cache
+    model = build_model
     @mx.eval(*MLX::Utils.tree_flatten(model.parameters).map { |_, value| value })
 
     tokens = @mx.array([[1, 2, 3]], dtype: @mx.int32)
@@ -77,6 +140,27 @@ class Rwkv7ModelRwkv7Test < Minitest::Test
     assert_instance_of MlxLm::ArraysCache, cache[1]
     model.call(tokens, cache: cache)
     assert_equal [[1, 1, 32], [1, 4, 8, 8], [1, 1, 32]], cache.first.cache.map(&:shape)
+  end
+
+  private
+
+  def build_model
+    args = MlxLm::Models::Rwkv7::ModelArgs.from_dict({
+      "model_type" => "rwkv7",
+      "vocab_size" => 67,
+      "hidden_size" => 32,
+      "intermediate_size" => 64,
+      "norm_eps" => 1e-5,
+      "head_dim" => 8,
+      "num_hidden_layers" => 2,
+      "a_low_rank_dim" => 8,
+      "v_low_rank_dim" => 8,
+      "gate_low_rank_dim" => 8,
+      "decay_low_rank_dim" => 8,
+      "tie_word_embeddings" => false,
+    })
+
+    MlxLm::Models::Rwkv7::Model.new(args)
   end
 end
 

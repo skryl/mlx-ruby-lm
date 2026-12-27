@@ -149,6 +149,8 @@ require_relative "mlx_lm/models/deepseek_v41"
 require_relative "mlx_lm/models/prism_hadamard_qwen35"
 require_relative "mlx_lm/models/qwen4_exp"
 require_relative "mlx_lm/parity_aliases"
+require_relative "mlx_lm/models/shared/inference"
+MlxLm::Models::Shared::Inference.install(MlxLm::Models::REGISTRY)
 require_relative "mlx_lm/generate"
 require_relative "mlx_lm/quantize"
 require_relative "mlx_lm/quant/awq"

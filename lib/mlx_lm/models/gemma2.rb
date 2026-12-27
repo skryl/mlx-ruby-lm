@@ -1,3 +1,8 @@
+# frozen_string_literal: true
+
+require_relative "activations"
+require_relative "shared/softcapped_attention"
+
 module MlxLm
   module Models
     module Gemma2
@@ -32,12 +37,7 @@ module MlxLm
         end
 
         def call(x)
-          mx = MLX::Core
-          # RMS normalization: x / sqrt(mean(x^2) + eps) * (1 + weight)
-          x_sq = x * x
-          mean_sq = mx.mean(x_sq, -1, keepdims: true)
-          norm = x * mx.rsqrt(mean_sq + @eps)
-          norm * (weight + 1.0)
+          MLX::Core.rms_norm(x, weight + 1.0, @eps)
         end
       end
 
@@ -64,7 +64,6 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
           queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
@@ -80,31 +79,9 @@ module MlxLm
             keys = rope.call(keys)
           end
 
-          # Softcapping precedes softmax, so this path cannot use fused SDPA.
-          if cache.respond_to?(:bits)
-            keys, values = [keys, values].map do |packed|
-              mx.dequantize(*packed, group_size: cache.group_size, bits: cache.bits)
-            end
-          end
-          if @n_kv_heads != @n_heads
-            keys, values = [keys, values].map { |x| mx.repeat(x, @n_heads / @n_kv_heads, axis: 1) }
-          end
-          queries = queries * @scale
-
-          # Manual attention computation for softcapping
-          scores = mx.matmul(queries, mx.transpose(keys, [0, 1, 3, 2]))
-
-          # Apply attention logit softcapping
-          scores = mx.tanh(scores / @attn_logit_softcapping) * @attn_logit_softcapping
-
-          if mask
-            mask = Models.create_causal_mask(l, offset: scores.shape[-1] - l) if mask == "causal"
-            scores = mask.dtype == mx.bool_ ? mx.where(mask, scores, mx.finfo(scores.dtype).min) : scores + mask
-          end
-
-          scores = mx.softmax(scores, -1)
-          output = mx.matmul(scores, values)
-
+          output = Shared.softcapped_attention(
+            queries, keys, values, scale: @scale, cap: @attn_logit_softcapping, mask: mask, cache: cache
+          )
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end
@@ -179,13 +156,8 @@ module MlxLm
         end
 
         def call(inputs, cache: nil)
-          mx = MLX::Core
           out = model.call(inputs, cache: cache)
-          # Tied embeddings
-          out = model.embed_tokens.as_linear(out)
-          # Final logit softcapping
-          out = mx.tanh(out / @final_logit_softcapping) * @final_logit_softcapping
-          out
+          Activations.softcap(model.embed_tokens.as_linear(out), @final_logit_softcapping)
         end
 
         def sanitize(weights)

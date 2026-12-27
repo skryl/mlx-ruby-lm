@@ -85,16 +85,10 @@ module MlxLm
           self.c_layernorm = MLX::NN::RMSNorm.new(@ssm_state_size, eps: args.rms_norm_eps)
         end
 
-        def ssm_step(x, a, state = nil)
-          mx = MLX::Core
-          delta, b, c = mx.split(x_proj.call(x), [@time_step_rank, @time_step_rank + @ssm_state_size], -1)
-          delta = MLX::NN.softplus(dt_proj.call(dt_layernorm.call(delta)))
-          b = b_layernorm.call(b)
-          c = c_layernorm.call(c)
-          update = mx.expand_dims(delta * x, -1) * mx.expand_dims(b, -2)
-          update = state * mx.exp(mx.expand_dims(delta, -1) * a) + update if state
-          y = mx.squeeze(mx.matmul(update, mx.expand_dims(c, -1)), -1) + self.D * x
-          [y, update]
+        private
+
+        def normalize_state(delta, b, c)
+          [dt_layernorm.call(delta), b_layernorm.call(b), c_layernorm.call(c)]
         end
       end
 

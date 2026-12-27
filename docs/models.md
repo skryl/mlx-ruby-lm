@@ -2,7 +2,7 @@
 
 [Documentation index](index.md)
 
-Version 0.33.0 has **130 architecture keys and 13 configuration aliases**. It covers all 126 architectures and 12 aliases from [Python MLX LM v0.32.2](https://github.com/ml-explore/mlx-lm/tree/v0.32.2), plus Apertus 1.5, Flint, LFM3, Qwen4 Exp and the Apertus text alias from [MLX LM at bd0c171](https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5). The Ruby binding and Python MLX LM have separate version numbers.
+Version 0.33.0.1 has **130 architecture keys and 13 configuration aliases**. It covers all 126 architectures and 12 aliases from [Python MLX LM v0.32.2](https://github.com/ml-explore/mlx-lm/tree/v0.32.2), plus Apertus 1.5, Flint, LFM3, Qwen4 Exp and the Apertus text alias from [MLX LM at bd0c171](https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5). The Ruby binding and Python MLX LM have separate version numbers.
 
 [Choose a checkpoint](#choose-a-checkpoint) · [Published checkpoints](#published-checkpoints) · [Test scope](#what-the-tests-cover) · [Architecture keys](#architecture-keys) · [Aliases](#configuration-aliases)
 

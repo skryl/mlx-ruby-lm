@@ -196,6 +196,20 @@ class ExpandedArchitectureCheckpointsTest < Minitest::Test
     end
   end
 
+  def test_initial_gla_chunk_matches_repeated_chunks
+    MX.random_seed(37)
+    q, k = Array.new(2) { MX.uniform([2, 3, 17, 4]) }
+    v = MX.uniform([2, 3, 17, 6])
+    g = MX.array([-0.1, -0.3, -0.6])
+    gla = MODELS::BailingHybrid.method(:recurrent_gla)
+    single = gla.call(q, k, v, g, scale: 0.5)
+    chunks = gla.call(q, k, v, g, scale: 0.5, chunk: 6)
+    single.zip(chunks).each do |x, y|
+      assert_equal x.shape, y.shape
+      assert_operator (x - y).abs.max.item, :<, 1e-5
+    end
+  end
+
   def test_recurrent_gla_masked_chunks_match_individual_updates
     MX.random_seed(24)
     q, k = Array.new(2) { MX.uniform([2, 3, 11, 4]) }

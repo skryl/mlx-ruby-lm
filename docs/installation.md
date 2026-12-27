@@ -8,7 +8,7 @@
 
 Use Ruby 3.4 or newer, Bundler, Git, CMake 3.25 or newer, a C++ compiler and the build dependencies of [MLX Ruby](https://github.com/skryl/mlx-ruby). On Apple silicon, install Xcode with its Metal toolchain. For CPU builds on Ubuntu, install `build-essential`, `patch`, `libopenblas-dev` and `liblapacke-dev`.
 
-The runtime gems are `mlx ~> 0.33.0`, `tokenizers ~> 0.6` and `webrick ~> 1.9`. MLX loads tensors directly. The separate `safetensors` gem is a development dependency for interoperability tests.
+The runtime gems are `mlx` (at least 0.33.0.1 and below 0.34), `tokenizers ~> 0.6` and `webrick ~> 1.9`. MLX loads tensors directly. The separate `safetensors` gem is a development dependency for interoperability tests.
 
 ### Native gems on Ruby 4.1
 
@@ -27,8 +27,8 @@ export CARGO="$PWD/script/cargo-ruby41"
 For a published release, extract the helper from the package before installing it. This lets RubyGems use the helper while it builds the dependencies.
 
 ```bash
-gem unpack mlx-ruby-lm -v 0.33.0
-export CARGO="$PWD/mlx-ruby-lm-0.33.0/script/cargo-ruby41"
+gem unpack mlx-ruby-lm -v 0.33.0.1
+export CARGO="$PWD/mlx-ruby-lm-0.33.0.1/script/cargo-ruby41"
 ```
 
 For either location, use these settings in the current shell. The final line should print a Cargo version.
@@ -46,11 +46,11 @@ Keep the extracted helper available through the install. Repeat the exports when
 
 ## Install from RubyGems
 
-Install [mlx-ruby-lm 0.33.0](https://rubygems.org/gems/mlx-ruby-lm/versions/0.33.0) with `gem install mlx-ruby-lm -v 0.33.0`. The gemspec resolves the compatible [MLX runtime](https://rubygems.org/gems/mlx/versions/0.33.0) automatically. For a Bundler project, use this Gemfile.
+Install [mlx-ruby-lm 0.33.0.1](https://rubygems.org/gems/mlx-ruby-lm/versions/0.33.0.1) with `gem install mlx-ruby-lm -v 0.33.0.1`. The gemspec resolves the compatible [MLX runtime](https://rubygems.org/gems/mlx/versions/0.33.0.1) automatically. For a Bundler project, use this Gemfile.
 
 ```ruby
 source "https://rubygems.org"
-gem "mlx-ruby-lm", "~> 0.33.0"
+gem "mlx-ruby-lm", "~> 0.33.0", ">= 0.33.0.1"
 ```
 
 ```bash
@@ -105,7 +105,7 @@ MLX_DEFAULT_DEVICE=gpu bundle exec ruby -e '
 
 ## Develop and test
 
-The two first-level submodules pin the Python model reference and Ruby binding source. Bundler builds the exact Git revision of the binding with its native submodules. The command below checks out `main`. Add `--branch v0.33.0` after `git clone` to reproduce the release.
+The two first-level submodules pin the Python model reference and Ruby binding source. Bundler builds the exact Git revision of the binding with its native submodules. The command below checks out `main`. Add `--branch v0.33.0.1` after `git clone` to reproduce the release.
 
 ```bash
 git clone https://github.com/skryl/mlx-ruby-lm.git

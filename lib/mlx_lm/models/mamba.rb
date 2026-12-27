@@ -3,6 +3,7 @@
 require_relative "activations"
 require_relative "cache"
 require_relative "shared/causal_conv"
+require_relative "shared/recurrent"
 
 module MlxLm
   module Models
@@ -113,50 +114,56 @@ module MlxLm
           conv_out = Shared.causal_conv(projected, conv1d, cache, 0, mask: mask)
           hidden = MLX::NN.silu(conv_out)
           decay = -mx.exp(self.A_log)
-          state = cache&.[](1)
-          outputs = Array.new(hidden.shape[1]) do |i|
-            y, next_state = ssm_step(hidden[:all, i], decay, state)
-            if mask
-              valid = mask[:all, i].reshape(-1, 1, 1)
-              next_state = mx.where(valid, next_state, state || mx.zeros_like(next_state))
-            end
-            state = next_state
-            y
-          end
+          outputs, state = scan(hidden, decay, cache&.[](1), mask)
           if cache
             cache[1] = state
             cache.advance(hidden.shape[1])
           end
-          out_proj.call(Activations.swiglu(gate, mx.stack(outputs, 1)))
+          out_proj.call(Activations.swiglu(gate, outputs))
         end
 
         def ssm_step(x, a, state = nil)
           mx = MLX::Core
+          delta, b, c = project_state(x)
+          update = mx.expand_dims(delta * x, -1) * mx.expand_dims(b, -2)
+          update = state * mx.exp(mx.expand_dims(delta, -1) * a) + update if state
+          y = mx.squeeze(mx.matmul(update, mx.expand_dims(c, -1)), -1)
+          [y + self.D * x, update]
+        end
 
-          delta_bc = x_proj.call(x)
-          delta, b, c = mx.split(
-            delta_bc,
-            [@time_step_rank, @time_step_rank + @ssm_state_size],
-            -1
-          )
+        private
 
-          if @use_bcdt_rms
-            delta = mx.rms_norm(delta, nil, @mixer_rms_eps)
-            b = mx.rms_norm(b, nil, @mixer_rms_eps)
-            c = mx.rms_norm(c, nil, @mixer_rms_eps)
+        def project_state(x)
+          mx = MLX::Core
+          parts = mx.split(x_proj.call(x), [@time_step_rank, @time_step_rank + @ssm_state_size], -1)
+          delta, b, c = normalize_state(*parts)
+          [MLX::NN.softplus(dt_proj.call(delta)), b, c]
+        end
+
+        def normalize_state(delta, b, c)
+          return [delta, b, c] unless @use_bcdt_rms
+
+          [delta, b, c].map { |part| MLX::Core.rms_norm(part, nil, @mixer_rms_eps) }
+        end
+
+        # Batch the projections and readout, leaving only the actual
+        # recurrence in the token loop.
+        def scan(x, a, state, mask)
+          mx = MLX::Core
+          if x.shape[1] == 1 && !mask
+            y, state = ssm_step(mx.squeeze(x, 1), a, state)
+            return [mx.expand_dims(y, 1), state]
           end
 
-          delta = MLX::NN.softplus(dt_proj.call(delta))
-          new_state = mx.expand_dims(delta * x, -1) * mx.expand_dims(b, 1)
-
-          unless state.nil?
-            new_state = new_state + state * mx.exp(mx.expand_dims(delta, -1) * a)
+          size = @intermediate_size * @ssm_state_size
+          Shared::Recurrent.chunks([x], state, mask, size) do |part, previous, valid|
+            delta, b, c = project_state(part)
+            inputs = mx.expand_dims(delta * part, -1) * mx.expand_dims(b, -2)
+            decay = mx.exp(mx.expand_dims(delta, -1) * a)
+            states, carry = Shared::Recurrent.affine_scan(inputs, decay, previous, valid)
+            y = mx.matmul(states, mx.expand_dims(c, -1))
+            [mx.squeeze(y, -1) + self.D * part, carry]
           end
-
-          y = mx.squeeze(mx.matmul(new_state, mx.expand_dims(c, -1)), 2)
-          y = y + self.D * x
-
-          [y, new_state]
         end
       end
 

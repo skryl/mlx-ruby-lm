@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "activations"
 require_relative "shared/decoder"
 require_relative "shared/experts"
 require_relative "rope_utils"
@@ -96,7 +97,7 @@ module MlxLm
         def call(x)
           mx = MLX::Core
           logits = proj.call(x).astype(mx.float32)
-          logits = mx.tanh(logits / @softcap) * @softcap if @softcap.positive?
+          logits = Activations.softcap(logits, @softcap) if @softcap.positive?
           scores = case @score_func
           when "sigmoid" then mx.sigmoid(logits)
           when "sqrtsoftplus" then mx.sqrt(MLX::NN.softplus(logits))

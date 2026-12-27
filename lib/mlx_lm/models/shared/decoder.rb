@@ -3,11 +3,17 @@
 require_relative "../../model_args"
 require_relative "../../models"
 require_relative "../cache"
+require_relative "projections"
 
 module MlxLm
   module Models
     module Shared
       class GatedMLP < MLX::NN::Module
+        include LayerReaders::GatedMLP
+
+        SILU = MLX::NN.method(:silu)
+        private_constant :SILU
+
         def initialize(dim, hidden_dim, bias: false, activation: :silu)
           super()
           @activation = MLX::NN.method(activation)
@@ -17,12 +23,16 @@ module MlxLm
         end
 
         def call(x)
+          return Projections.gated_mlp(x, gate_proj, up_proj, down_proj) if @activation == SILU
+
           down_proj.call(@activation.call(gate_proj.call(x)) * up_proj.call(x))
         end
       end
 
       # Grouped-query attention with per-head query and key normalization.
       class QKNormAttention < MLX::NN::Module
+        include LayerReaders::Attention
+
         attr_reader :n_heads, :n_kv_heads, :head_dim
 
         def initialize(args, heads: args.num_attention_heads, qkv_bias: false,
@@ -44,27 +54,51 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
+          mx = MLX::Core
           b, l, = x.shape
-          q, k = normalize_qk(q_proj.call(x), k_proj.call(x))
-          q = q.reshape(b, l, @n_heads, @head_dim).swapaxes(1, 2)
-          k = k.reshape(b, l, @n_kv_heads, @head_dim).swapaxes(1, 2)
-          v = v_proj.call(x).reshape(b, l, @n_kv_heads, @head_dim).swapaxes(1, 2)
+          q, k, v = project_heads(x, b, l)
           if self[:rope]
             offset = cache&.offset || 0
-            q = rope.call(q, offset: offset)
-            k = rope.call(k, offset: offset)
+            rotation = rope
+            q = rotation.call(q, offset: offset)
+            k = rotation.call(k, offset: offset)
           end
-          k, v = cache.update_and_fetch(k, v) if cache
-          output = attend(q, k, v, mask, cache).swapaxes(1, 2)
-          o_proj.call(gate_output(x, output).reshape(b, l, -1))
+          result = if cache && method(:attend).owner == QKNormAttention
+            Models.update_and_attend(q, k, v, cache: cache, scale: @scale, mask: mask)
+          else
+            # Custom attention rules expect the live views from the cache.
+            k, v = cache.update_and_fetch(k, v) if cache
+            attend(q, k, v, mask, cache)
+          end
+          output = mx.transpose(result, Projections::HEAD_AXES)
+          o_proj.call(mx.reshape(gate_output(x, output), [b, l, -1]))
         end
 
         private
 
+        def project_heads(x, b, l)
+          if (generation = GPUTraceCache.key(x)) && method(:normalize_qk).owner == QKNormAttention
+            projected = Projections.project_heads(
+              x, q_proj, k_proj, v_proj, @n_heads, @n_kv_heads, @head_dim, q_norm, k_norm, generation: generation
+            )
+            return projected if projected
+          end
+
+          # Some models normalize across all heads or apply learned scales.
+          # Preserve the hook's original flat inputs and order of invocation.
+          mx = MLX::Core
+          q, k = normalize_qk(q_proj.call(x), k_proj.call(x))
+          kv_shape = [b, l, @n_kv_heads, @head_dim]
+          axes = Projections::HEAD_AXES
+          [mx.transpose(mx.reshape(q, [b, l, @n_heads, @head_dim]), axes),
+           mx.transpose(mx.reshape(k, kv_shape), axes),
+           mx.transpose(mx.reshape(v_proj.call(x), kv_shape), axes)]
+        end
+
         def normalize_qk(q, k)
           b, l, = q.shape
-          [q_norm.call(q.reshape(b, l, @n_heads, @head_dim)),
-           k_norm.call(k.reshape(b, l, @n_kv_heads, @head_dim))]
+          [q_norm.call(MLX::Core.reshape(q, [b, l, @n_heads, @head_dim])),
+           k_norm.call(MLX::Core.reshape(k, [b, l, @n_kv_heads, @head_dim]))]
         end
 
         def attend(q, k, v, mask, cache)
@@ -77,6 +111,8 @@ module MlxLm
       end
 
       class PreNormBlock < MLX::NN::Module
+        include LayerReaders::PreNorm
+
         def initialize(args, attention, mlp, attention_name: :self_attn)
           super()
           @attention_name = attention_name

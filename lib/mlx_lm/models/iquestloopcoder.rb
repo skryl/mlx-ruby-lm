@@ -1,6 +1,7 @@
 require_relative "cache"
 require_relative "rope_utils"
 require_relative "shared/dense_sharding"
+require_relative "shared/projections"
 
 module MlxLm
   module Models
@@ -97,6 +98,8 @@ module MlxLm
       end
 
       class MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(args)
           super()
           dim = args.hidden_size
@@ -107,7 +110,7 @@ module MlxLm
         end
 
         def call(x)
-          down_proj.call(MLX::NN.silu(gate_proj.call(x)) * up_proj.call(x))
+          Shared::Projections.gated_mlp(x, gate_proj, up_proj, down_proj)
         end
       end
 

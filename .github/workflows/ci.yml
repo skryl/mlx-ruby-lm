@@ -69,7 +69,11 @@ jobs:
         run: |
           bundle exec rake test:deps
           echo "${GITHUB_WORKSPACE}/.venv-test/bin" >> "$GITHUB_PATH"
-          bundle exec ruby -e 'require "mlx_lm"; abort unless MLX.native_available? && MLX::VERSION == "0.33.0"'
+          bundle exec ruby -e '
+            require "mlx_lm"
+            abort "Expected native MLX 0.33.0" unless MLX.native_available? && MLX::Core.__version__ == "0.33.0"
+            abort "Wrong Ruby binding" unless Gem.loaded_specs.fetch("mlx").version.to_s == MLX::VERSION
+          '
           bundle exec rake parity:inventory_check
 
       - name: Run CPU tests including full ONNX export

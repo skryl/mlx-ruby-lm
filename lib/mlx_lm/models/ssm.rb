@@ -19,7 +19,7 @@ module MlxLm
           x = x * mask
         end
 
-        x = mx.repeat(mx.expand_dims(x, -1), length, -1)
+        x = mx.broadcast_to(mx.expand_dims(x, -1), [*x.shape, length])
         sums = mx.cumsum(mx.tril(x, -1), -2)
         return sums unless mask
 
@@ -41,17 +41,23 @@ module MlxLm
         dta = dta * mx.expand_dims(mask, -1) if mask
         dtx = mx.expand_dims(dt, -1) * x
 
-        outputs = []
-        0.step(length - 1, step) do |start|
-          range = start...[start + step, length].min
-          y, state = ssm_chunk(
-            dtx[:all, range], dta[:all, range], b[:all, range], c[:all, range],
-            state, mask&.[](:all, range), lengths
-          )
-          outputs << y.astype(x.dtype)
-          lengths = lengths - step if lengths
+        if length <= step
+          y, state = ssm_chunk(dtx, dta, b, c, state, mask, lengths)
+          y = y.astype(x.dtype)
+        else
+          outputs = []
+          0.step(length - 1, step) do |start|
+            range = start...[start + step, length].min
+            y, state = ssm_chunk(
+              dtx[:all, range], dta[:all, range], b[:all, range], c[:all, range],
+              state, mask&.[](:all, range), lengths
+            )
+            outputs << y.astype(x.dtype)
+            lengths = lengths - step if lengths
+          end
+          y = mx.concatenate(outputs, 1)
         end
-        [mx.concatenate(outputs, 1) + x * d.reshape(1, 1, heads, 1), state]
+        [y + x * d.reshape(1, 1, heads, 1), state]
       end
 
       def ssm_chunk(dtx, dta, b, c, state, mask, lengths)
@@ -61,9 +67,14 @@ module MlxLm
         repeats = heads / groups
 
         cb = mx.matmul(c.swapaxes(1, 2), b.transpose([0, 2, 3, 1]))
-        cb = mx.repeat(cb, repeats, 1)
         decay = mx.exp(segsum(dta.swapaxes(1, 2), mask: mask))
-        attention = mx.tril(cb * decay)
+        if groups == 1 || repeats == 1
+          scores = cb * decay
+        else
+          grouped = decay.reshape(batch, groups, repeats, length, length)
+          scores = (mx.expand_dims(cb, 2) * grouped).reshape(batch, heads, length, length)
+        end
+        attention = mx.tril(scores)
         out = mx.matmul(attention, dtx.swapaxes(1, 2)).swapaxes(1, 2)
 
         # The cache ends at each sequence's last valid row before right padding.
@@ -74,13 +85,18 @@ module MlxLm
           decay[:all, :all, -1.., :all]
         end
         weighted = dtx * last.transpose([0, 3, 1, 2])
-        next_state = mx.matmul(weighted.transpose([0, 2, 3, 1]), mx.repeat(b.swapaxes(1, 2), repeats, 1))
+        # Heads in a group share the input and output mixing matrices. Treat
+        # their channels as rows, avoiding copies of either matrix per head.
+        channels = repeats * head_dim
+        weighted = weighted.reshape(batch, length, groups, channels)
+        next_state = mx.matmul(weighted.transpose([0, 2, 3, 1]), b.swapaxes(1, 2))
+        next_state = next_state.reshape(batch, heads, head_dim, state_dim)
         if state
           cumulative = mx.exp(mx.cumsum(dta, -2))
           next_state = next_state + cumulative[:all, -1].reshape(batch, heads, 1, 1) * state
-          grouped_state = state.reshape(batch, 1, groups, repeats, head_dim, state_dim)
-          grouped_c = c.reshape(batch, length, groups, 1, state_dim, 1)
-          previous = mx.matmul(grouped_state, grouped_c).reshape(batch, length, heads, head_dim)
+          grouped_state = state.reshape(batch, groups, channels, state_dim)
+          previous = mx.matmul(c.swapaxes(1, 2), grouped_state.swapaxes(-1, -2))
+          previous = previous.swapaxes(1, 2).reshape(batch, length, heads, head_dim)
           out = out + mx.expand_dims(cumulative, -1) * previous
           next_state = mx.where((lengths < 0).reshape(batch, 1, 1, 1), state, next_state) if lengths
         end
@@ -120,7 +136,29 @@ module MlxLm
         )
       end
 
+      # Keep a single CPU decode plan. Only the numeric clamp limits are
+      # captured. State, weights and activations are fresh on every token,
+      # and the runtime re-records on changes to shape, dtype or stream.
+      def decode_plan(time_step_limit)
+        limits = time_step_limit.dup.freeze
+        [limits, MLX::Core::Fast.compile_graph(->(*inputs) { step_ops(*inputs, limits) })]
+      end
+      private_class_method :decode_plan
+
       def ssm_update_kernel(x, a_log, b, c, d, dt, dt_bias, state, time_step_limit = [0.001, 100.0])
+        mx = MLX::Core
+        if mx::Fast.respond_to?(:compile_graph) && mx.default_device.type == :cpu &&
+            time_step_limit.is_a?(Array) && time_step_limit.size == 2 && time_step_limit.all?(Numeric) &&
+            [x, a_log, b, c, d, dt, dt_bias, state].all? { |input| mx.compile_key(input) }
+          plan = @decode
+          plan = @decode = decode_plan(time_step_limit) unless plan && plan.first == time_step_limit
+          return plan.last.call(x, a_log, b, c, d, dt, dt_bias, state)
+        end
+
+        step_ops(x, a_log, b, c, d, dt, dt_bias, state, time_step_limit)
+      end
+
+      def step_ops(x, a_log, b, c, d, dt, dt_bias, state, time_step_limit)
         mx = MLX::Core
         batch, length, heads, head_dim = x.shape
         raise ArgumentError, "single-token SSM update requires length 1" unless length == 1
@@ -129,7 +167,8 @@ module MlxLm
         repeats = heads / groups
         dt = compute_dt(dt, dt_bias, time_step_limit)
         dt = mx.broadcast_to(dt, [batch, length, heads]) if dt.ndim == 2
-        if mx.metal_is_available && mx.default_device.type == :gpu
+        if mx.metal_is_available && mx.default_device.type == :gpu && x.respond_to?(:tracer?) &&
+            [x, a_log, b, c, d, dt, state].none?(&:tracer?)
           @kernel ||= make_ssm_kernel
           return @kernel.call(
             inputs: [x, a_log, b, c, d, dt, state], output_shapes: [x.shape, state.shape],
@@ -141,16 +180,19 @@ module MlxLm
           )
         end
 
-        # The same one-step recurrence runs on CPU and other devices.
+        # Broadcast each group's input vector once across its channels.
+        # The readout is a matrix product over the updated state.
         delta = dt.reshape(batch, heads, 1, 1)
         decay = mx.exp(-delta * mx.exp(a_log.astype(mx.float32)).reshape(1, heads, 1, 1))
-        b = mx.repeat(b, repeats, 2).reshape(batch, heads, 1, state_dim)
-        c = mx.repeat(c, repeats, 2).reshape(batch, heads, 1, state_dim)
-        input = x.astype(mx.float32).reshape(batch, heads, head_dim, 1)
-        updated = decay * state + input * delta * b
-        out = (updated * c).sum(-1).reshape(x.shape) + x * d.reshape(1, 1, heads, 1)
-        [out.astype(x.dtype), updated.astype(state.dtype)]
+        channels = repeats * head_dim
+        input = x.astype(mx.float32).reshape(batch, heads, head_dim, 1) * delta
+        previous = (decay * state).reshape(batch, groups, channels, state_dim)
+        updated = previous + input.reshape(batch, groups, channels, 1) * b.reshape(batch, groups, 1, state_dim)
+        out = mx.matmul(c.reshape(batch, groups, 1, state_dim), updated.swapaxes(-1, -2)).reshape(x.shape)
+        out = out + x * d.reshape(1, 1, heads, 1)
+        [out.astype(x.dtype), updated.reshape(state.shape).astype(state.dtype)]
       end
+      private_class_method :step_ops
 
       def ssm_update(
         hidden_states, a_log, b, c, d, dt, dt_bias,

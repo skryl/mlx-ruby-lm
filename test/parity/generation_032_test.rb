@@ -69,6 +69,39 @@ class Generation032Test < Minitest::Test
     assert_raises(ArgumentError) { Generate.stream_generate(model, tokenizer, [1], max_tokens: 0) }
   end
 
+  def test_prefill_and_first_yield_have_distinct_cache_boundaries
+    model = CountingModel.new
+    cache = MlxLm::Cache.make_prompt_cache(model)
+    assert_empty Generate.generate_step([1, 2, 3], model, prompt_cache: cache, max_tokens: 0).to_a
+    assert_equal 3, cache.first.offset
+    assert_equal [1, 2, 3], model.calls.flatten
+
+    events = []
+    steps = Generate.generate_step(
+      [4], model, prompt_cache: cache, max_tokens: 2,
+      prompt_progress_callback: ->(done, total) { events << [done, total, cache.first.offset] }
+    )
+    assert_equal 5, steps.next.first
+    assert_equal [[0, 1, 3], [1, 1, 4]], events
+    assert_equal 5, cache.first.offset
+    assert_equal 6, steps.next.first
+    assert_equal 6, cache.first.offset
+    assert_raises(StopIteration) { steps.next }
+  end
+
+  def test_scalar_and_vector_samplers_keep_one_token_of_lookahead
+    [->(p) { MX.argmax(p) }, ->(p) { MX.argmax(p, -1) }].each do |sampler|
+      model = CountingModel.new
+      cache = MlxLm::Cache.make_prompt_cache(model)
+      steps = Generate.generate_step([1], model, prompt_cache: cache, sampler: sampler, max_tokens: 4)
+      first, second = steps.take(2)
+      assert_equal [2, 3], [first.first, second.first]
+      assert_equal [16], second.last.shape
+      assert_equal 3, cache.first.offset
+      assert_equal [1, 2, 3], model.calls.flatten
+    end
+  end
+
   def test_length_stop_and_repeated_decoding
     model = CountingModel.new
     tok = tokenizer([5])

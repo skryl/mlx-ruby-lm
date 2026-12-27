@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.33.0.1
+
+This revision requires the updated `mlx` gem in the 0.33 release line.
+The native MLX version remains 0.33.0.
+
+- Reuse fixed-shape inference graphs across all 130 text architectures.
+  Changes to inputs and weights take effect on the next call. Training,
+  custom layers and prompt caches retain their own execution paths.
+- Reduce work in attention, expert routing, recurrent layers and generation.
+  Share projection storage on compatible Metal decoders and append to
+  existing key and value buffers.
+- Keep whole-model Metal fusion optional. Set `MLX_LM_FUSE_INFERENCE=1`
+  before loading the model to try it for long runs with stable shapes.
+- Add paired Ruby and Python benchmarks for CPU and Metal, including
+  generation with three trained checkpoints. See the
+  [complete comparison](README.md#performance) for setup costs, per-model
+  results and measurements against the 0.33.0 gems.
+
 ## 0.33.0
 
 The Ruby binding target is MLX 0.33.0. Most Python reference tests use MLX LM 0.32.2. Four newer models and twelve additional checkpoint variants use fixtures pinned to bd0c171. The two packages have independent version numbers.

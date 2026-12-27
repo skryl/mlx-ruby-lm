@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
-require_relative "activations"
 require_relative "shared/distributed"
 require_relative "shared/experts"
+require_relative "shared/projections"
 
 module MlxLm
   module Models
@@ -113,6 +113,8 @@ module MlxLm
       end
 
       class MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(config, hidden_size: nil, intermediate_size: nil)
           super()
           hidden_size ||= config.hidden_size
@@ -124,7 +126,7 @@ module MlxLm
         end
 
         def call(x)
-          down_proj.call(Activations.swiglu(gate_proj.call(x), up_proj.call(x)))
+          Shared::Projections.gated_mlp(x, gate_proj, up_proj, down_proj)
         end
       end
 

@@ -1,3 +1,5 @@
+require_relative "shared/projections"
+
 module MlxLm
   module Models
     module OLMo3
@@ -107,6 +109,8 @@ module MlxLm
       end
 
       class Olmo3MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(args)
           super()
           self.gate_proj = MLX::NN::Linear.new(args.hidden_size, args.intermediate_size, bias: false)
@@ -115,7 +119,7 @@ module MlxLm
         end
 
         def call(x)
-          down_proj.call(Activations.swiglu(gate_proj.call(x), up_proj.call(x)))
+          Shared::Projections.gated_mlp(x, gate_proj, up_proj, down_proj)
         end
       end
 

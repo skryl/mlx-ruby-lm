@@ -1,8 +1,13 @@
 # frozen_string_literal: true
 
+require_relative "shared/gpu_trace_cache"
+
 module MlxLm
   module Models
     module Phi3small
+      GEGLU_TRACES = Shared::GPUTraceCache.new
+      private_constant :GEGLU_TRACES
+
       class ModelArgs < BaseModelArgs
         field :model_type, default: "phi3small"
         field :hidden_size
@@ -31,14 +36,27 @@ module MlxLm
       end
 
       def self.gegelu(x, limit)
-        mx = MLX::Core
         # The two projections interleave their channels in the checkpoint.
         branches = x.reshape([*x.shape[0...-1], -1, 2])
         gate, linear = branches[:ellipsis, 0], branches[:ellipsis, 1]
+        if limit.is_a?(Numeric) && (generation = Shared::GPUTraceCache.key(x))
+          graph = GEGLU_TRACES.fetch(generation, limit) { gegelu_graph(limit) }
+          return graph.call(gate, linear)
+        end
+        gegelu_ops(gate, linear, limit)
+      end
+
+      def self.gegelu_graph(limit)
+        MLX::Core.native_compile(->(gate, linear) { gegelu_ops(gate, linear, limit) }, nil, nil, true)
+      end
+
+      def self.gegelu_ops(gate, linear, limit)
+        mx = MLX::Core
         gate = mx.where(mx.isinf(gate), gate, mx.minimum(gate, limit))
         linear = mx.where(mx.isinf(linear), linear, mx.clip(linear, -limit, limit))
         gate * mx.sigmoid(gate * 1.702) * (linear + 1.0)
       end
+      private_class_method :gegelu_graph, :gegelu_ops
 
       class Attention < MLX::NN::Module
         def initialize(args, layer_idx)
@@ -95,7 +113,6 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          mx = MLX::Core
           b, l, _d = x.shape
 
           qkv = query_key_value.call(x).reshape(b, l, @n_kv_heads, @n_q_per_kv + 2, @head_dim)
@@ -131,14 +148,19 @@ module MlxLm
               mx.dequantize(*state, group_size: cache.group_size, bits: cache.bits)
             end
           end
-          _, permitted = block_sparse_mask(length, keys.shape[-2])
           grouped = (queries * @scale).reshape(batch, @n_kv_heads, @n_q_per_kv, length, @head_dim)
           scores = mx.matmul(grouped, mx.expand_dims(keys, 2).swapaxes(-1, -2))
           if mask
             mask = mx.expand_dims(mask, -3) if mask.ndim == 4
             scores = scores + mask
           end
-          scores = mx.where(permitted, scores, -Float::INFINITY)
+          # A single query block attends to the final key block and every
+          # preceding block in its local window, regardless of head stripes.
+          kv_length = keys.shape[-2]
+          if length > @block_size || kv_length > @local_blocks * @block_size
+            _, permitted = block_sparse_mask(length, kv_length)
+            scores = mx.where(permitted, scores, -Float::INFINITY)
+          end
           out = mx.matmul(mx.softmax(scores, axis: -1, precise: true), mx.expand_dims(values, 2))
           out.reshape(batch, @n_heads, length, @head_dim)
         end
@@ -208,14 +230,13 @@ module MlxLm
           @args = args
           self.model_type = args.model_type
           self.model = Phi3Model.new(args)
-          @dummy_tokens = DUMMY_TOKEN_IDS.select { |id| id < args.vocab_size }
+          ids = DUMMY_TOKEN_IDS.select { |id| id < args.vocab_size }
+          @dummy_tokens = MLX::Core.array(ids, MLX::Core.int32) unless ids.empty?
         end
 
         def call(inputs, cache: nil)
-          out = model.call(inputs, cache: cache)
-          out = model.embed_tokens.as_linear(out)
-          out = out / @args.mup_width_multiplier if @args.mup_width_multiplier
-          out[:ellipsis, @dummy_tokens] = -Float::INFINITY unless @dummy_tokens.empty?
+          out = project_logits(model.call(inputs, cache: cache))
+          out[:ellipsis, @dummy_tokens] = -Float::INFINITY if @dummy_tokens
           out
         end
 
@@ -230,6 +251,24 @@ module MlxLm
 
         def layers
           model.layers
+        end
+
+        private
+
+        # Scale the dense projection in its matrix multiply to avoid retaining
+        # an extra full-vocabulary tensor. Custom and quantized embeddings own
+        # their projection and still receive the original hidden states.
+        def project_logits(hidden)
+          embedding = model.embed_tokens
+          width = @args.mup_width_multiplier
+          if width.is_a?(Numeric) && !width.zero? && embedding.instance_of?(MLX::NN::Embedding) &&
+              embedding.method(:as_linear).owner == MLX::NN::Embedding
+            mx = MLX::Core
+            return mx.addmm(mx.array(0.0, hidden.dtype), hidden, embedding.weight.T, 1.0 / width, 0.0)
+          end
+
+          logits = embedding.as_linear(hidden)
+          width ? logits / width : logits
         end
       end
 

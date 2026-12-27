@@ -1,4 +1,4 @@
-# Troubleshooting mlx-ruby-lm 0.33.0
+# Troubleshooting mlx-ruby-lm 0.33.0.1
 
 [Documentation index](index.md) · [Installation](installation.md) · [Model selection](models.md#choose-a-checkpoint)
 

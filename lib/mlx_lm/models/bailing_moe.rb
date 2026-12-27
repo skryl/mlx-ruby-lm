@@ -1,6 +1,6 @@
-require_relative "activations"
 require_relative "rope_utils"
-require_relative "switch_layers"
+require_relative "shared/experts"
+require_relative "shared/projections"
 
 module MlxLm
   module Models
@@ -71,47 +71,19 @@ module MlxLm
         else
           mx.softmax(gates.astype(mx.float32), -1)
         end
-        orig_scores = scores
-        scores = scores + e_score_correction_bias if e_score_correction_bias
-
-        if n_group.to_i > 1
-          experts_per_group = scores.shape[-1] / n_group
-          scores = mx.unflatten(scores, -1, [n_group, experts_per_group])
-          group_scores = mx.topk(scores, 2, -1)
-          group_scores = mx.expand_dims(mx.sum(group_scores, -1), -1)
-
-          drop_count = n_group - topk_group.to_i
-          if drop_count > 0
-            group_idx = mx.argpartition(group_scores, drop_count - 1, -2)
-            take_ids = mx.array((0...drop_count).to_a, dtype: mx.int32)
-            group_idx = mx.take(group_idx, take_ids, -2)
-            scores = mx.put_along_axis(
-              scores,
-              mx.stop_gradient(group_idx),
-              mx.array(0.0),
-              -2
-            )
-          end
-
-          scores = mx.flatten(scores, -2, -1)
-        end
-
         k = [top_k.to_i, scores.shape[-1]].min
-        inds = mx.argpartition(scores * -1.0, k - 1, -1)
-        take_ids = mx.array((0...k).to_a, dtype: mx.int32)
-        inds = mx.stop_gradient(mx.take(inds, take_ids, -1))
-
-        selected_scores = mx.take_along_axis(orig_scores, inds, -1)
-        if k > 1 && norm_topk_prob
-          denominator = mx.expand_dims(mx.sum(selected_scores, -1), -1) + 1e-20
-          selected_scores = selected_scores / denominator
-        end
-
+        inds, selected_scores = Shared::Experts.select(
+          scores, k, bias: e_score_correction_bias, n_group: n_group.to_i,
+          topk_group: n_group.to_i > 1 ? topk_group.to_i : 1,
+          mask_value: 0.0, normalize: k > 1 && norm_topk_prob
+        )
         selected_scores = selected_scores * routed_scaling_factor.to_f
         [inds, selected_scores.astype(in_type)]
       end
 
       class BailingMoeMLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(args, intermediate_size: nil)
           super()
           hidden_dim = intermediate_size || args.intermediate_size
@@ -122,7 +94,7 @@ module MlxLm
         end
 
         def call(x)
-          down_proj.call(Activations.swiglu(gate_proj.call(x), up_proj.call(x)))
+          Shared::Projections.gated_mlp(x, gate_proj, up_proj, down_proj)
         end
       end
 

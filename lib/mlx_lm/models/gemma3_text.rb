@@ -31,10 +31,7 @@ module MlxLm
         end
 
         def call(x)
-          mx = MLX::Core
-          x_sq = x * x
-          mean_sq = mx.mean(x_sq, -1, keepdims: true)
-          x * mx.rsqrt(mean_sq + @eps) * (1.0 + weight)
+          MLX::Core.rms_norm(x, weight + 1.0, @eps)
         end
       end
 
@@ -87,13 +84,12 @@ module MlxLm
           if cache
             queries = rope.call(queries, offset: cache.offset)
             keys = rope.call(keys, offset: cache.offset)
-            keys, values = cache.update_and_fetch(keys, values)
           else
             queries = rope.call(queries)
             keys = rope.call(keys)
           end
 
-          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
+          output = Models.update_and_attend(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
           o_proj.call(output)
         end

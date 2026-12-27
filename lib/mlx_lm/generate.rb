@@ -70,10 +70,13 @@ module MlxLm
         cache = prompt_cache || Cache.make_prompt_cache(model, max_kv_size: max_kv_size)
         history = TokenBuffer.new(prompt) unless processors.empty?
         infer = lambda do |tokens, embeddings|
-          options = {cache: cache}
-          options[:input_embeddings] = mx.expand_dims(embeddings, 0) if embeddings
-          logits = model.call(mx.expand_dims(tokens, 0), **options)
-          maybe_quantize_kv_cache(cache, quantized_kv_start, kv_group_size, kv_bits)
+          inputs = mx.expand_dims(tokens, 0)
+          logits = if embeddings
+            model.call(inputs, cache: cache, input_embeddings: mx.expand_dims(embeddings, 0))
+          else
+            model.call(inputs, cache: cache)
+          end
+          maybe_quantize_kv_cache(cache, quantized_kv_start, kv_group_size, kv_bits) if kv_bits
           logits
         end
 
@@ -100,8 +103,13 @@ module MlxLm
         end
 
         current, probabilities = step.call(prompt[index..], input_embeddings&.[](index..))
-        mx.eval(current)
-        prompt_progress_callback&.call(total, total)
+        # Reading current.item waits for the first sample. Queue the next
+        # forward pass first unless the caller needs a prompt-complete
+        # callback or requested prefill only.
+        if prompt_progress_callback || max_tokens.zero?
+          mx.eval(current)
+          prompt_progress_callback&.call(total, total)
+        end
         count = 0
         # Pipeline one decode ahead. A stopped stream's ordinary KV cache
         # includes the last returned token, ready for a continuation.
@@ -305,7 +313,9 @@ module MlxLm
         processors.each { |process| logits = process.call(history, logits) }
       end
       probabilities = logits - MLX::Core.logsumexp(logits, axis: -1, keepdims: true)
-      [sampler.call(probabilities).reshape(-1), probabilities]
+      sampled = sampler.call(probabilities)
+      sampled = sampled.reshape(-1) unless sampled.is_a?(MLX::Core::Array) && sampled.ndim == 1
+      [sampled, probabilities]
     end
 
     def evaluate_cache(cache)
@@ -315,7 +325,11 @@ module MlxLm
 
     def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     def rate(tokens, start) = tokens.to_f / [clock - start, 1e-9].max
-    def on_stream(stream, &block) = stream ? MLX::Core.stream(stream, &block) : block.call
+    def on_stream(stream)
+      return yield unless stream
+
+      MLX::Core.stream(stream) { yield }
+    end
 
     def validate_generation(total, max_tokens, prefill_step_size)
       raise ArgumentError, "Either prompt or input embeddings must be provided" if total.zero?

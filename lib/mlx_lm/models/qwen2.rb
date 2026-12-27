@@ -1,6 +1,8 @@
 require_relative "base"
 require_relative "rope_utils"
 require_relative "shared/dense_sharding"
+require_relative "shared/dense_block"
+require_relative "shared/projections"
 
 module MlxLm
   module Models
@@ -29,6 +31,8 @@ module MlxLm
       end
 
       class Attention < MLX::NN::Module
+        include Shared::DenseAttention
+
         attr_accessor :n_heads, :n_kv_heads
 
         def initialize(args)
@@ -50,32 +54,11 @@ module MlxLm
             max_position_embeddings: args.max_position_embeddings
           )
         end
-
-        def call(x, mask: nil, cache: nil)
-          b, l, _d = x.shape
-
-          queries = q_proj.call(x).reshape([b, l, @n_heads, @head_dim]).transpose([0, 2, 1, 3])
-          keys = k_proj.call(x).reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
-          values = v_proj.call(x).reshape([b, l, @n_kv_heads, @head_dim]).transpose([0, 2, 1, 3])
-
-          if cache
-            queries = rope.call(queries, offset: cache.offset)
-            keys = rope.call(keys, offset: cache.offset)
-            keys, values = cache.update_and_fetch(keys, values)
-          else
-            queries = rope.call(queries)
-            keys = rope.call(keys)
-          end
-
-          output = Models.scaled_dot_product_attention(
-            queries, keys, values, cache: cache, scale: @scale, mask: mask
-          )
-          output = output.transpose([0, 2, 1, 3]).reshape([b, l, @n_heads * @head_dim])
-          o_proj.call(output)
-        end
       end
 
       class MLP < MLX::NN::Module
+        include Shared::LayerReaders::GatedMLP
+
         def initialize(args)
           super()
           dim = args.hidden_size
@@ -87,11 +70,13 @@ module MlxLm
         end
 
         def call(x)
-          down_proj.call(MLX::NN.silu(gate_proj.call(x)) * up_proj.call(x))
+          Shared::Projections.gated_mlp(x, gate_proj, up_proj, down_proj)
         end
       end
 
       class TransformerBlock < MLX::NN::Module
+        include Shared::LayerReaders::DenseBlock
+
         def initialize(args)
           super()
           self.self_attn = Attention.new(args)
@@ -101,10 +86,7 @@ module MlxLm
         end
 
         def call(x, mask: nil, cache: nil)
-          r = self_attn.call(input_layernorm.call(x), mask: mask, cache: cache)
-          h = x + r
-          r = mlp.call(post_attention_layernorm.call(h))
-          h + r
+          Shared::DenseBlock.call(self, x, Attention, MLP, mask, cache)
         end
       end
 

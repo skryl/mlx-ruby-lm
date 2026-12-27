@@ -48,6 +48,13 @@ class Exaone4NanochatModelsTest < Minitest::Test
     @mx = MLX::Core
   end
 
+  def test_nanochat_norm_avoids_half_precision_overflow
+    x = @mx.array([[512.0, -512.0]], @mx.float16)
+    y = MlxLm::Models::Nanochat.rms_norm(x)
+    assert_equal x.dtype, y.dtype
+    assert_operator (y - @mx.array([[1.0, -1.0]])).abs.max.item, :<, 1e-3
+  end
+
   def test_nanochat_construct_forward_shape_and_softcap
     args = MlxLm::Models::Nanochat::ModelArgs.from_dict({
       "model_type" => "nanochat",

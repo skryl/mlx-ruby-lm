@@ -1,0 +1,201 @@
+name: LM performance
+
+on:
+  workflow_dispatch:
+    inputs:
+      cpu_checkpoints:
+        description: Include real checkpoint generation on CPU (can take hours)
+        type: boolean
+        default: false
+      compare_release:
+        description: Also measure the unmodified RubyGems releases on this runner
+        type: boolean
+        default: false
+      compare_fusion:
+        description: Also measure Metal graph replay with whole-model fusion
+        type: boolean
+        default: false
+      compare_sync:
+        description: Also compare latency with a wait after every forward pass
+        type: boolean
+        default: false
+  push:
+    branches: [perf/python-parity]
+    paths:
+      - '.github/workflows/performance.yml'
+      - 'benchmark/**'
+      - 'lib/**'
+      - 'Gemfile.lock'
+      - 'mlx-ruby'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Measure ${{ matrix.device }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            device: cpu
+          - os: macos-26
+            device: gpu
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      RAYON_NUM_THREADS: '1'
+      DEVICE: ${{ matrix.device }}
+      MLX_DEFAULT_DEVICE: ${{ matrix.device }}
+      COMPARE_RELEASE: ${{ inputs.compare_release || contains(github.event.head_commit.message, '[compare release]') }}
+      CPU_CHECKPOINTS: ${{ inputs.cpu_checkpoints || contains(github.event.head_commit.message, '[cpu checkpoints]') }}
+      COMPARE_SYNC: ${{ inputs.compare_sync || contains(github.event.head_commit.message, '[compare sync]') }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Prepare native and Python dependencies
+        run: |
+          set -eo pipefail
+          python -m pip install 'cmake>=3.25,<4' ninja
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential patch libopenblas-dev liblapacke-dev
+            python -m pip install 'mlx[cpu]==0.33.0' mlx-lm==0.32.2
+          else
+            test "$(uname -m)" = arm64
+            xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
+            python -m pip install mlx==0.33.0 mlx-lm==0.32.2
+          fi
+          python -m pip check
+          # The registry includes four models added after the pinned release.
+          git -C mlx-lm fetch --no-tags origin bd0c171d51c5791b9640688ae23b915cf3fdf4b5
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
+        with:
+          ruby-version: '4.0.1'
+          bundler-cache: true
+      - name: Use the same MLX and BLAS binaries in the Linux comparison
+        if: runner.os == 'Linux'
+        run: |
+          set -eo pipefail
+          lib=$(python -I -c 'import mlx.core, pathlib; print(pathlib.Path(mlx.core.__file__).parent / "lib")')
+          test -f "$lib/libmlx.so"
+          echo "LD_LIBRARY_PATH=$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "BENCHMARK_MLX_LIBRARY=$lib/libmlx.so" >> "$GITHUB_ENV"
+      - name: Record runtime versions and verify the device
+        run: |
+          set -eo pipefail
+          mkdir -p tmp/timings
+          {
+            git rev-parse HEAD
+            git submodule status
+            bundle exec ruby -e '
+              require "mlx_lm"
+              mx = MLX::Core
+              gpu = ENV.fetch("DEVICE") == "gpu"
+              abort "Metal unavailable" if gpu && !mx.metal_is_available
+              abort "Wrong device" unless mx.default_device == (gpu ? mx.gpu : mx.cpu)
+              revision = Gem.loaded_specs.fetch("mlx").source.revision
+              abort "Wrong binding" unless revision == `git -C mlx-ruby rev-parse HEAD`.strip
+              p RUBY_DESCRIPTION, MLX::VERSION, MlxLm::VERSION, mx.device_info
+              p $LOADED_FEATURES.grep(%r{/mlx/native|/mlx_lm\.rb})
+            '
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              sha256sum "$BENCHMARK_MLX_LIBRARY"
+              ldd "$BENCHMARK_MLX_LIBRARY" | grep -E "blas|lapack"
+            else
+              sw_vers
+              xcodebuild -version
+              ruby_ext="$(bundle exec ruby -rmlx -e 'puts $LOADED_FEATURES.grep(%r{/mlx/native\.bundle$}).first')"
+              python_ext="$(python -I -c 'import mlx.core as mx; print(mx.__file__)')"
+              ruby_lib="$(bundle show mlx)/ext/mlx/build/install/lib/libmlx.dylib"
+              python_lib="$(dirname "$python_ext")/lib/libmlx.dylib"
+              for file in "$ruby_ext" "$python_ext" "$ruby_lib" "$python_lib"; do
+                if [[ -f "$file" ]]; then
+                  shasum -a 256 "$file"
+                  otool -L "$file"
+                  xcrun vtool -show-build "$file"
+                fi
+              done
+            fi
+          } | tee tmp/timings/environment.txt
+      - name: Verify packed inference and transform fallbacks
+        if: matrix.device == 'gpu'
+        env:
+          MLX_REQUIRE_GPU: '1'
+        run: |
+          bundle exec ruby -Itest test/parity/bitlinear_quantization_test.rb
+          bundle exec ruby -Itest test/parity/projection_rows_test.rb
+      - name: Compare real checkpoints on Metal
+        if: matrix.device == 'gpu'
+        run: |
+          python -I benchmark/checkpoints/get_models.py "$RUNNER_TEMP/models"
+          python -I benchmark/checkpoints/bench.py --bundle --device gpu --profile \
+            --models "$RUNNER_TEMP/models" --output tmp/timings/metal.json
+      - name: Compare all architectures
+        if: ${{ !cancelled() && hashFiles('tmp/timings/environment.txt') != '' }}
+        run: |
+          bundle exec ruby benchmark/architectures.rb --device "$DEVICE" --profile \
+            --output "tmp/timings/architectures-$DEVICE.json"
+      - name: Compare synchronized forward passes
+        if: env.COMPARE_SYNC == 'true'
+        run: |
+          bundle exec ruby benchmark/architectures.rb --device "$DEVICE" --mode sync --profile \
+            --output "tmp/timings/sync-architectures-$DEVICE.json"
+      - name: Compare startup and steady state with whole-model Metal fusion
+        if: matrix.device == 'gpu' && (inputs.compare_fusion || contains(github.event.head_commit.message, '[compare fusion]'))
+        env:
+          MLX_LM_FUSE_INFERENCE: '1'
+        run: |
+          bundle exec ruby benchmark/architectures.rb --device gpu --profile \
+            --output tmp/timings/fused-architectures-gpu.json
+      - name: Compare real checkpoints on CPU
+        if: matrix.device == 'cpu' && env.CPU_CHECKPOINTS == 'true'
+        run: |
+          python -I benchmark/checkpoints/get_models.py "$RUNNER_TEMP/models"
+          python -I benchmark/checkpoints/bench.py --bundle --device cpu \
+            --models "$RUNNER_TEMP/models" --output tmp/timings/cpu.json
+      - name: Repeat the comparison with the published gems on this runner
+        if: ${{ !cancelled() && env.COMPARE_RELEASE == 'true' && hashFiles('tmp/timings/environment.txt') != '' }}
+        run: |
+          set -eo pipefail
+          export GEM_HOME="$RUNNER_TEMP/release-gems"
+          export GEM_PATH="$GEM_HOME:$(gem env path)"
+          (
+            cd "$(mktemp -d)"
+            gem fetch mlx -v 0.33.0 --clear-sources --source https://rubygems.org
+            gem fetch mlx-ruby-lm -v 0.33.0 --clear-sources --source https://rubygems.org
+            echo 'e362039b61c74e08b434cec965607aff0cdc339944b6e3af59624a46af790f2d  mlx-0.33.0.gem' | shasum -a 256 --check -
+            echo 'f823e6fee04945f40cf8ec2ffb0d2056c29340c4ceb657428e3eb0e87e28d4fe  mlx-ruby-lm-0.33.0.gem' | shasum -a 256 --check -
+            gem install --no-document ./mlx-0.33.0.gem
+            gem install --no-document ./mlx-ruby-lm-0.33.0.gem
+          )
+          ruby benchmark/architectures.rb --device "$DEVICE" --profile \
+            --output "tmp/timings/release-architectures-$DEVICE.json"
+          if [[ "$COMPARE_SYNC" == true ]]; then
+            ruby benchmark/architectures.rb --device "$DEVICE" --mode sync --profile \
+              --output "tmp/timings/release-sync-architectures-$DEVICE.json"
+          fi
+          if [[ "$DEVICE" == gpu || "$CPU_CHECKPOINTS" == true ]]; then
+            flags=()
+            if [[ "$DEVICE" == gpu ]]; then flags+=(--profile); fi
+            python -I benchmark/checkpoints/bench.py --device "$DEVICE" "${flags[@]}" \
+              --models "$RUNNER_TEMP/models" --output "tmp/timings/release-$DEVICE.json"
+          fi
+      - name: Preserve individual results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lm-performance-${{ matrix.device }}-${{ github.run_attempt }}
+          path: tmp/timings/
+          if-no-files-found: warn

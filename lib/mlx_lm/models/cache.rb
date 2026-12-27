@@ -83,11 +83,25 @@ module MlxLm
       @offset = 0
     end
 
-    def update_and_fetch(keys, values)
-      @keys = append(@keys, keys, @offset)
-      @values = append(@values, values, @offset)
-      @offset += keys.shape[2]
-      keys_and_values
+    # Native attention can consume the buffers and offset directly. Slicing
+    # them here would keep the old buffers alive until Ruby's next collection.
+    def update_and_fetch(keys, values, prefix: true)
+      finish = @offset + sequence_length(keys)
+      @keys = append(@keys, keys, @offset, finish)
+      @values = append(@values, values, @offset, @offset + sequence_length(values))
+      @offset = finish
+      prefix ? keys_and_values : [@keys, @values]
+    end
+
+    if MLX::Core::Fast.respond_to?(:try_prefix_update_attention!)
+      def try_update_attention(queries, keys, values, scale, mask, sinks)
+        return unless @keys && @values && !frozen?
+        result = MLX::Core::Fast.try_prefix_update_attention!(
+          queries, keys, values, @keys, @values, @offset, scale: scale, mask: mask, sinks: sinks
+        )
+        @offset += keys.shape_at(2) if result
+        result
+      end
     end
 
     def keys_and_values
@@ -127,16 +141,22 @@ module MlxLm
 
     private
 
+    # Older 0.33 builds expose only the complete Ruby shape array.
+    if MLX::Core::Array.method_defined?(:shape_at)
+      def sequence_length(tensor) = tensor.shape_at(2)
+    else
+      def sequence_length(tensor) = tensor.shape[2]
+    end
+
     def prefix(tensor, length)
-      return tensor if tensor.nil? || tensor.shape[2] == length
+      return tensor if tensor.nil? || sequence_length(tensor) == length
 
       tensor[:ellipsis, 0...length, :all]
     end
 
     # Grow in blocks on decode, so each token does not allocate and append to a new sequence.
-    def append(buffer, values, start)
-      finish = start + values.shape[2]
-      if !buffer || buffer.shape[2] < finish
+    def append(buffer, values, start, finish)
+      if !buffer || sequence_length(buffer) < finish
         shape = values.shape
         shape[2] = (finish + STEP - 1) / STEP * STEP - start
         padding = MLX::Core.zeros(shape, values.dtype)
