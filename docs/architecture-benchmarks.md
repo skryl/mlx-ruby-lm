@@ -1,6 +1,6 @@
 # Compare model forward passes with Python
 
-[Model internals](model-internals.md) · [Architecture keys](models.md#architecture-keys)
+[Full performance comparison](../README.md#performance) · [Model internals](model-internals.md) · [Architecture keys](models.md#architecture-keys)
 
 The [architecture benchmark](../benchmark/architectures.rb) compares Ruby and
 Python on the same small, seeded text models. It measures a complete forward
@@ -55,8 +55,15 @@ The Linux workers verify the shared library in `/proc/self/maps` when
 and floating-point rounding. Leave these environment variables scoped to
 the comparison shell.
 
+If a logit check narrowly misses its tolerance on Linux, check the two
+libraries before changing the model. In a separate installation check,
+`qwen3_next` differed by `0.00010216` when Ruby used OpenBLAS and Python
+used the wheel's BLAS. The same difference occurred with the 0.33.0 gems.
+With either MLX library shared by both workers, the logits matched exactly.
+
 For an installed-gem comparison, keep the benchmark checkout and its Python
-environment. From a separate directory with the installed Ruby gems active,
+environment. On Linux, keep the shared library settings above. From a
+separate directory with the installed Ruby gems active,
 run the same driver by absolute path without `bundle exec`. The Ruby worker
 uses `require "mlx_lm"` and inherits Bundler, `GEM_PATH` and `RUBYLIB`. Check
 `ruby.libraries` and `ruby.cached_gem_sha256` in the JSON before comparing runs.
@@ -123,6 +130,34 @@ ratios. A value of 1 means equal speed. At 0.8, Ruby takes 1.25 times as long.
 a nonzero exit. Completed rows remain in the report. The runner withholds
 the aggregate if any requested model is missing or failed. Compare only
 matching workloads, devices and settings.
+
+## Check the README results
+
+The [README tables](../README.md#performance) round the results for display.
+The CSV files preserve the measurements for each device. `branch` refers to
+the optimized source and `published` to the 0.33.0 gems. Each has its own
+paired Python measurements on the same runner.
+
+- [Architecture pairs](benchmarks/architecture-pairs.csv) record the order
+  and total nanoseconds for each runtime over 32 calls. Select one device,
+  comparison, mode and model. Divide `python_32_calls_ns` by
+  `ruby_32_calls_ns` in each row and take the median of those eight ratios.
+  For the suite average, take the geometric mean of the 130 model ratios.
+- [Architecture summaries](benchmarks/architectures.csv) contain the paired
+  ratios, milliseconds per forward, logit errors and fixture digests. The
+  `_sync_` fields use one evaluation per forward. Other fields use groups
+  of four. The `all_calls_ms` totals include the initial four forwards,
+  eight warmups and all eight timed rounds. The `graph_us`, `eval_us` and
+  `peak_kib` fields come from a separate profile and report time per call
+  and peak MLX memory growth over the profile.
+- [Checkpoint requests](benchmarks/checkpoint-requests.csv) list the
+  generated IDs, time in seconds, memory in bytes and collection counts.
+  Select `phase=measured` for the six requests per runtime. Pair numbers
+  start at one within each phase.
+- [Checkpoint summaries](benchmarks/checkpoints.csv) report median time
+  to first token in milliseconds, median throughput in tokens per second
+  and median peak MLX memory in MiB. Each speed ratio divides Ruby's
+  median throughput by Python's for the same checkpoint.
 
 ## Setup and memory
 
