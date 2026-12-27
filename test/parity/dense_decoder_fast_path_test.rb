@@ -9,6 +9,51 @@ class DenseDecoderFastPathTest < Minitest::Test
   Llama = Models::Llama
   Qwen3 = Models::Qwen3
 
+  PositionCache = Struct.new(:offset, :keys, :values) do
+    def update_and_fetch(k, v)
+      self.keys = k
+      self.values = v
+      [k, v]
+    end
+  end
+
+  def test_full_attention_reuses_weights_across_shapes_and_masks
+    [Llama, Qwen3].each do |family|
+      attention = build_layer(family, quantized: family == Qwen3).self_attn
+      [[1, 5], [1, 1], [2, 3], [1, 7], [1, 5]].each do |batch, length|
+        x = hidden(batch, length)
+        [nil, "causal", Models.create_causal_mask(length)].each do |mask|
+          assert_same_tensor reference_attention(attention, x, mask), attention.call(x, mask: mask)
+        end
+      end
+
+      x = hidden(1, 5)
+      attention.o_proj.define_singleton_method(:call) { |input| super(input) + 0.25 }
+      assert_same_tensor reference_attention(attention, x), attention.call(x)
+    end
+  end
+
+  def test_rotary_frequency_replacement_and_batch_offsets
+    attention = build_layer(Qwen3).self_attn
+    x = hidden(2, 3)
+    [0, 11, 0, MX.array([3, 27], dtype: MX.int32)].each do |offset|
+      expected = PositionCache.new(offset)
+      actual = PositionCache.new(offset)
+      assert_same_tensor reference_attention(attention, x, nil, expected), attention.call(x, cache: actual)
+      assert_same_tensor expected.keys, actual.keys
+    end
+
+    attention.rope = MLX::NN::RoPE.new(32, freqs: MX.arange(1, 17, 1, MX.float32))
+    assert_same_tensor reference_attention(attention, x), attention.call(x)
+    calls = []
+    attention.rope.define_singleton_method(:call) do |input, offset: 0|
+      calls << offset
+      super(input, offset: offset)
+    end
+    MX.eval(attention.call(x, cache: PositionCache.new(9)))
+    assert_equal [9, 9], calls
+  end
+
   def test_prompt_decode_and_cache_match_explicit_attention
     [Llama, Qwen3].each do |family|
       [false, true].each do |quantized|

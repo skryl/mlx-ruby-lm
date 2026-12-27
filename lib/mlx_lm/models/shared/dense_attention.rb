@@ -11,16 +11,29 @@ module MlxLm
         def call(x, mask: nil, cache: nil)
           mx = MLX::Core
           batch, length, = x.shape
-          q, k, v = project_heads(x, batch, length)
-
           rotation = rope
-          if cache
-            offset = cache.offset
-            q = rotation.call(q, offset: offset)
-            k = rotation.call(k, offset: offset)
-          else
-            q = rotation.call(q)
-            k = rotation.call(k)
+          if Activations.compile_on_gpu?
+            standard_rope = Projections.standard_rotation?(rotation)
+            complete = standard_rope && !cache && (mask.nil? || "causal" == mask)
+            projected = Projections.project_heads(
+              x, q_proj, k_proj, v_proj, @n_heads, @n_kv_heads, @head_dim,
+              @normalize_qk && q_norm, @normalize_qk && k_norm,
+              rotation: standard_rope ? rotation : nil, offset: cache&.offset || 0,
+              output: complete ? o_proj : nil, scale: complete ? @scale : nil, causal: complete && !mask.nil?
+            )
+            return projected if complete && projected
+          end
+
+          q, k, v = projected || project_heads(x, batch, length)
+          unless standard_rope && projected
+            if cache
+              offset = cache.offset
+              q = rotation.call(q, offset: offset)
+              k = rotation.call(k, offset: offset)
+            else
+              q = rotation.call(q)
+              k = rotation.call(k)
+            end
           end
 
           output = Models.update_and_attend(q, k, v, cache: cache, scale: @scale, mask: mask)
@@ -32,14 +45,6 @@ module MlxLm
 
         def project_heads(x, batch, length)
           mx = MLX::Core
-          if Activations.compile_on_gpu?
-            projected = Projections.project_heads(
-              x, q_proj, k_proj, v_proj, @n_heads, @n_kv_heads, @head_dim,
-              @normalize_qk && q_norm, @normalize_qk && k_norm
-            )
-            return projected if projected
-          end
-
           q = q_proj.call(x)
           k = k_proj.call(x)
           v = v_proj.call(x)

@@ -21,27 +21,42 @@ module MlxLm
             down.call(Activations.swiglu(gate.call(x), up.call(x)))
           end
 
-          def project_heads(x, q, k, v, heads, kv_heads, head_dim, q_norm, k_norm)
+          def standard_rotation?(rotation)
+            standard?(rotation, MLX::NN::RoPE) && rotation.freqs.nil?
+          end
+
+          # Without an output layer this returns Q, K and V for a cache or
+          # custom attention rule. Ordinary cache-free attention can include
+          # SDPA and the output projection in the same trace.
+          def project_heads(x, q, k, v, heads, kv_heads, head_dim, q_norm, k_norm,
+                            rotation: nil, offset: 0, output: nil, scale: nil, causal: false)
             if q_norm || k_norm
               return unless standard?(q_norm, MLX::NN::RMSNorm) && standard?(k_norm, MLX::NN::RMSNorm)
               return unless (eps = q_norm.eps) == k_norm.eps
             end
-            graph_for(q, k, v, heads, kv_heads, head_dim, eps)&.call(x, q, k, v, q_norm, k_norm)
+            rotary = [rotation.dims, rotation.traditional, rotation.base, rotation.scale] if rotation
+            graph = graph_for(
+              q, k, v, output, heads: heads, kv_heads: kv_heads, head_dim: head_dim,
+              eps: eps, rotary: rotary, scale: scale, causal: causal
+            )
+            graph&.call(x, q, k, v, q_norm, k_norm, offset, output)
           end
 
           private
 
-          def graph_for(a, b, c, heads = nil, kv_heads = nil, head_dim = nil, eps = nil)
+          def graph_for(a, b, c, output = nil, heads: nil, kv_heads: nil, head_dim: nil,
+                        eps: nil, rotary: nil, scale: nil, causal: false)
             if a.instance_of?(MLX::NN::QuantizedLinear)
               group_size = a.group_size
               bits = a.bits
               return unless affine?(a, group_size, bits) && affine?(b, group_size, bits) && affine?(c, group_size, bits)
-            elsif !(dense?(a) && dense?(b) && dense?(c))
+              return if output && !affine?(output, group_size, bits)
+            elsif !(dense?(a) && dense?(b) && dense?(c) && (!output || dense?(output)))
               return
             end
 
             @graphs ||= {}
-            key = [group_size, bits, heads, kv_heads, head_dim, eps]
+            key = [group_size, bits, heads, kv_heads, head_dim, eps, rotary, scale, causal]
             @graphs[key] ||= new(*key)
           end
 
@@ -61,26 +76,48 @@ module MlxLm
           end
         end
 
-        def initialize(group_size, bits, heads, kv_heads, head_dim, eps)
+        def initialize(group_size, bits, heads, kv_heads, head_dim, eps, rotary, scale, causal)
           @group_size = group_size
           @bits = bits
           @heads = heads
           @kv_heads = kv_heads
           @head_dim = head_dim
           @eps = eps
+          @rotary = rotary
+          @scale = scale
+          @mask = "causal" if causal
         end
 
-        def call(x, a, b, c, q_norm = nil, k_norm = nil)
+        def call(x, a, b, c, q_norm = nil, k_norm = nil, offset = 0, output = nil)
           params = if @group_size
             [a.weight, a.scales, a.biases, b.weight, b.scales, b.biases, c.weight, c.scales, c.biases]
           else
             [a.weight, b.weight, c.weight]
           end
           params.push(q_norm.weight, k_norm.weight) if @eps
+          if output
+            params << output.weight
+            params.push(output.scales, output.biases) if @group_size
+          elsif @rotary
+            params << position(offset)
+          end
           compiled(x).call(x, *params)
         end
 
         private
+
+        # All layers at a decode step share a scalar position. Keep only the
+        # last integer, and always pass a batched position tensor through.
+        def position(offset)
+          return offset if offset.is_a?(MLX::Core::Array)
+
+          last = @position
+          return last.last if last && last.first == offset
+
+          value = MLX::Core.array(offset, dtype: MLX::Core.int32)
+          @position = [offset, value]
+          value
+        end
 
         # Retain one prompt size alongside the single-token graph. Prompt
         # lengths can vary arbitrarily, and a separate static trace for every
@@ -99,6 +136,12 @@ module MlxLm
         end
 
         def trace(x, *params)
+          if @scale
+            output = params.pop(@group_size ? 3 : 1)
+            offset = 0
+          elsif @rotary
+            offset = params.pop
+          end
           q_weight, k_weight = params.pop(2) if @eps
           a, b, c = params.each_slice(@group_size ? 3 : 1).to_a
           return linear(MLX::NN.silu(linear(x, *a)) * linear(x, *b), *c) unless @heads
@@ -110,7 +153,18 @@ module MlxLm
           v = mx.reshape(linear(x, *c), [batch, length, @kv_heads, @head_dim])
           q = mx.rms_norm(q, q_weight, @eps) if @eps
           k = mx.rms_norm(k, k_weight, @eps) if @eps
-          [mx.transpose(q, HEAD_AXES), mx.transpose(k, HEAD_AXES), mx.transpose(v, HEAD_AXES)]
+          q = mx.transpose(q, HEAD_AXES)
+          k = mx.transpose(k, HEAD_AXES)
+          v = mx.transpose(v, HEAD_AXES)
+          if @rotary
+            q = mx.rope(q, *@rotary, offset)
+            k = mx.rope(k, *@rotary, offset)
+          end
+          return [q, k, v] unless output
+
+          out = Models.scaled_dot_product_attention(q, k, v, scale: @scale, mask: @mask)
+          out = mx.transpose(out, HEAD_AXES) unless length == 1
+          linear(mx.reshape(out, [batch, length, @heads * @head_dim]), *output)
         end
 
         def linear(x, weight, scales = nil, biases = nil)
