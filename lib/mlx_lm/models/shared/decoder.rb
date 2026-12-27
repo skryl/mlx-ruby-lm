@@ -59,8 +59,14 @@ module MlxLm
             q = rotation.call(q, offset: offset)
             k = rotation.call(k, offset: offset)
           end
-          k, v = cache.update_and_fetch(k, v) if cache
-          output = mx.transpose(attend(q, k, v, mask, cache), Projections::HEAD_AXES)
+          result = if cache && method(:attend).owner == QKNormAttention
+            Models.update_and_attend(q, k, v, cache: cache, scale: @scale, mask: mask)
+          else
+            # Custom attention rules expect the live views from the cache.
+            k, v = cache.update_and_fetch(k, v) if cache
+            attend(q, k, v, mask, cache)
+          end
+          output = mx.transpose(result, Projections::HEAD_AXES)
           o_proj.call(mx.reshape(gate_output(x, output), [b, l, -1]))
         end
 

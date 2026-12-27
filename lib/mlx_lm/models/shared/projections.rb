@@ -22,7 +22,7 @@ module MlxLm
           end
 
           def standard_rotation?(rotation)
-            standard?(rotation, MLX::NN::RoPE) && rotation.freqs.nil?
+            standard?(rotation, MLX::NN::RoPE) && rotation.respond_to?(:freqs) && rotation.freqs.nil?
           end
 
           # Without an output layer this returns Q, K and V for a cache or

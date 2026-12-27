@@ -198,6 +198,22 @@ class DenseDecoderFastPathTest < Minitest::Test
         [:gate, [1, length, 64], [1, length, 4, 32]],
       ], calls
     end
+    cache = MlxLm::KVCache.new
+    2.times { attention.call(hidden(1, 1), cache: cache) }
+    assert_equal [:attend, [1, 4, 1, 32], [1, 2, 2, 32], [1, 2, 2, 32]], calls[-2]
+    assert_equal 2, cache.offset
+  end
+
+  def test_normalized_attention_cache_matches_a_full_causal_pass
+    attention = Models::Shared::QKNormAttention.new(
+      Qwen3::ModelArgs.new(hidden_size: 64, num_attention_heads: 4, num_key_value_heads: 2, head_dim: 32)
+    )
+    x = hidden(1, 4)
+    cache = MlxLm::KVCache.new
+    expected = attention.call(x, mask: "causal")
+    actual = MX.concatenate(MX.split(x, 4, 1).map { |part| attention.call(part, cache: cache) }, 1)
+    assert MX.allclose(expected, actual, atol: 1e-5)
+    assert_equal 4, cache.offset
   end
 
   private
