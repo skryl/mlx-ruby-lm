@@ -120,6 +120,41 @@ class StatelessInferenceTest < Minitest::Test
     MX.disable_compile if ENV.key?("MLX_DISABLE_COMPILE")
   end
 
+  def test_cached_and_training_calls_release_previous_weights
+    warm
+    @model.model.norm.weight = MX.ones_like(@model.model.norm.weight)
+    @model.call(@input, cache: @model.make_cache)
+    assert_nil @model.instance_variable_get(:@_inference_plan)
+    warm
+    @model.train
+    @model.call(@input)
+    assert_nil @model.instance_variable_get(:@_inference_plan)
+  end
+
+  def test_class_level_call_replacement_bypasses_a_warm_graph
+    warm
+    klass = Llama::Model
+    original = klass.instance_method(:call)
+    original = original.super_method if original.owner == Inference::Embeddings
+    begin
+      klass.define_method(:call) { |*| MX.array([42]) }
+      6.times { assert_equal [42], @model.call(@input).to_a }
+      assert_nil active_graph
+    ensure
+      klass.define_method(:call, original)
+    end
+    assert_close eager, @model.call(@input)
+  end
+
+  def test_supported_signatures_preserve_optional_keyword_dispatch
+    MlxLm::Models::REGISTRY.each_value do |klass, _|
+      fn = klass.instance_method(:call)
+      next unless Inference::SIGNATURES.value?(fn.owner)
+
+      assert_equal fn.super_method.parameters, fn.parameters, klass.name
+    end
+  end
+
   private
 
   def eligible?
@@ -136,7 +171,9 @@ class StatelessInferenceTest < Minitest::Test
   end
 
   def eager(x = @input)
-    @model.call(x, input_embeddings: @model.model.embed_tokens.call(x))
+    fn = @model.method(:call)
+    fn = fn.super_method if fn.owner == Inference::Embeddings
+    fn.call(x, input_embeddings: @model.model.embed_tokens.call(x))
   end
 
   def assert_close(expected, actual)

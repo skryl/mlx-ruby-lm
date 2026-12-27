@@ -9,21 +9,61 @@ module MlxLm
         MX = MLX::Core
         HOT_CALLS = 4
 
+        # Preserve the keyword interface used by generation and adapters.
         module Tokens
           def call(inputs, cache: nil)
-            return super if !cache.nil? || training || block_given?
-            result = Inference.run(self, inputs)
-            result || super
+            Inference.run(self, inputs, cache.nil? && !block_given?) || super
           end
         end
 
         module Embeddings
           def call(inputs, cache: nil, input_embeddings: nil)
-            return super if !cache.nil? || !input_embeddings.nil? || training || block_given?
-            result = Inference.run(self, inputs)
-            result || super
+            plain = cache.nil? && input_embeddings.nil? && !block_given?
+            Inference.run(self, inputs, plain) || super
           end
         end
+
+        module Masked
+          def call(inputs, mask: nil, cache: nil)
+            Inference.run(self, inputs, mask.nil? && cache.nil? && !block_given?) || super
+          end
+        end
+
+        module MaskedX
+          def call(x, mask: nil, cache: nil)
+            Inference.run(self, x, mask.nil? && cache.nil? && !block_given?) || super
+          end
+        end
+
+        module InputX
+          def call(x, cache: nil)
+            Inference.run(self, x, cache.nil? && !block_given?) || super
+          end
+        end
+
+        module TokenIDs
+          def call(tokens, cache: nil)
+            Inference.run(self, tokens, cache.nil? && !block_given?) || super
+          end
+        end
+
+        module Options
+          def call(inputs = nil, **options)
+            Inference.run(self, inputs, options.empty? && !block_given?) || super
+          end
+        end
+
+        module Multimodal
+          def call(inputs, cache: nil, input_embeddings: nil, pixel_values: nil)
+            plain = cache.nil? && input_embeddings.nil? && pixel_values.nil? && !block_given?
+            Inference.run(self, inputs, plain) || super
+          end
+        end
+
+        SIGNATURES = [Tokens, Embeddings, Masked, MaskedX, InputX, TokenIDs, Options, Multimodal].to_h do |hook|
+          [hook.instance_method(:call).parameters, hook]
+        end.freeze
+        CONFIGS = [NemotronNas::AttentionConfig, NemotronNas::FFNConfig, NemotronNas::BlockConfig].freeze
 
         def self.install(registry)
           return unless MX.respond_to?(:compile_key) && MX.respond_to?(:capture_guard)
@@ -31,47 +71,66 @@ module MlxLm
           @models = {}
           registry.each_value do |klass, _|
             method = klass.instance_method(:call)
-            hook = case method.parameters
-                   when [[:req, :inputs], [:key, :cache]] then Tokens
-                   when [[:req, :inputs], [:key, :cache], [:key, :input_embeddings]] then Embeddings
-                   end
+            hook = SIGNATURES[method.parameters]
             next unless hook
             next if klass.ancestors.include?(hook) && method.owner != hook
 
             klass.prepend(hook) unless method.owner == hook
-            @models[klass] = true
+            @models[klass] = hook
           end
           @models.freeze
-          @builtins = {}
-          [MLX::NN::Module, MlxLm::BaseModelArgs].each { |base| record_classes(base) }
+          @builtins = CONFIGS.to_h { |klass| [klass, true] }
+          @forwards = {}
+          record_classes(MLX::NN::Module, File.dirname(MLX::NN::Module.instance_method(:eval).source_location[0]))
+          record_classes(MlxLm::BaseModelArgs, nil)
           @builtins.freeze
+          @forwards.freeze
         end
 
-        def self.record_classes(base)
+        def self.record_classes(base, nn_root)
           base.subclasses.each do |klass|
-            record_classes(klass)
+            record_classes(klass, nn_root)
             name = klass.name
             next unless name&.start_with?("MLX::NN::", "MlxLm::Models::")
 
             file, = Object.const_source_location(name)
-            root = name.start_with?("MLX::NN::") ? File.dirname(MLX::NN::Module.instance_method(:eval).source_location[0]) : __dir__
-            @builtins[klass] = true if file&.start_with?(File.expand_path("..", root) + "/")
+            root = name.start_with?("MLX::NN::") ? nn_root : File.expand_path("..", __dir__)
+            next unless root && file&.start_with?(root + "/")
+
+            @builtins[klass] = true
+            @forwards[klass] = forward(klass) if klass <= MLX::NN::Module && klass.method_defined?(:call)
           end
         end
         private_class_method :record_classes
+
+        def self.forward(klass)
+          method = klass.instance_method(:call)
+          hook = @models[klass]
+          hook && method.owner == hook ? method.super_method : method
+        end
+        private_class_method :forward
 
         def self.builtin?(klass)
           @builtins.key?(klass)
         end
 
-        def self.run(model, x)
-          return unless (generation = MX.compile_key(x)) && x.ndim == 2 && x.size.positive?
+        def self.original_forward?(klass)
+          @forwards[klass] == forward(klass)
+        rescue NameError
+          false
+        end
+
+        def self.run(model, x, plain)
+          plan = model.instance_variable_get(:@_inference_plan)
+          unless plain && !model.training && (generation = MX.compile_key(x)) && x.ndim == 2 && x.size.positive?
+            model.instance_variable_set(:@_inference_plan, nil) if plan && !model.frozen?
+            return
+          end
           return if model.frozen? || !@models.key?(model.class)
 
           device = MX.default_device
           return unless device.type == :gpu || MX::Fast.respond_to?(:compile_graph)
 
-          plan = model.instance_variable_get(:@_inference_plan)
           if !plan || !plan.owner?(model)
             plan = new(model)
             model.instance_variable_set(:@_inference_plan, plan)
@@ -99,7 +158,7 @@ module MlxLm
           end
           return if @unsupported
           if @graph
-            return @graph.call(x, *@weights) if @guard.unchanged?
+            return @graph.call(x, *@weights) if @guard.unchanged? && original_forwards?
 
             clear
             @count = 1
@@ -113,8 +172,12 @@ module MlxLm
         private
 
         def clear
-          @guard = @graph = @weights = nil
+          @guard = @graph = @weights = @classes = nil
           @unsupported = false
+        end
+
+        def original_forwards?
+          @classes.all? { |klass| Inference.original_forward?(klass) }
         end
 
         def prepare(x, device)
@@ -123,6 +186,8 @@ module MlxLm
             @unsupported = true
             objects = {}.compare_by_identity
             return unless collect(@model, objects)
+            @classes = objects.keys.grep(MLX::NN::Module).map(&:class).uniq
+            return unless original_forwards?
             return unless (@guard = MX.capture_guard(objects.keys))
 
             @weights = objects.keys.grep(MX::Array)
@@ -140,7 +205,7 @@ module MlxLm
             # Retry once on the live layers. Errors there propagate normally.
             nil
           ensure
-            @guard = @weights = nil if @unsupported
+            @guard = @weights = @classes = nil if @unsupported
             @busy = false
           end
         end
@@ -162,7 +227,7 @@ module MlxLm
             node.all? { |k, v| collect(k, seen) && collect(v, seen) }
           when Array
             node.all? { |v| collect(v, seen) }
-          when MLX::NN::Module, MlxLm::BaseModelArgs
+          when MLX::NN::Module, MlxLm::BaseModelArgs, *CONFIGS
             return false unless Inference.builtin?(node.class)
             return false if node.is_a?(MLX::NN::Module) && node.training
 
@@ -185,7 +250,7 @@ module MlxLm
           return memo[node] if memo.key?(node)
 
           case node
-          when MLX::NN::Module, MlxLm::BaseModelArgs
+          when MLX::NN::Module, MlxLm::BaseModelArgs, *CONFIGS
             dest = memo[node] = node.dup
             node.instance_variables.each do |name|
               next if name == :@_no_grad || name == :@_inference_plan
