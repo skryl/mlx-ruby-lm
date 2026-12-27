@@ -28,14 +28,6 @@ module MlxLm
       end
 
       def execute_matmul_kernel(x, packed_weights)
-        # TODO(phase1e): switch to a custom Metal kernel once MLX Ruby exposes
-        # a stable fast-kernel API equivalent to Python's mx.fast.metal_kernel.
-        execute_matmul_fallback(x, packed_weights)
-      end
-
-      private
-
-      def execute_matmul_fallback(x, packed_weights)
         input_dims = x.shape[-1]
         unless input_dims == @in_features
           raise ArgumentError, "Expected input features #{@in_features}, got #{input_dims}"
@@ -49,19 +41,18 @@ module MlxLm
         MLX::Core.multiply(out, scale)
       end
 
+      private
+
       def unpack_packed_weights(packed_weights, dtype)
         mx = MLX::Core
 
-        w0 = (mx.bitwise_and(packed_weights, 0x03).astype(dtype) - 1.0)
-        w1 = (mx.bitwise_and(mx.right_shift(packed_weights, 2), 0x03).astype(dtype) - 1.0)
-        w2 = (mx.bitwise_and(mx.right_shift(packed_weights, 4), 0x03).astype(dtype) - 1.0)
-        w3 = (mx.bitwise_and(mx.right_shift(packed_weights, 6), 0x03).astype(dtype) - 1.0)
-
-        expanded = mx.concatenate([w0, w1, w2, w3], 0)
-        return expanded if expanded.shape[0] == @out_features
-
-        keep = mx.arange(0, @out_features, 1, mx.int32)
-        mx.take(expanded, keep, 0)
+        # Broadcast one shift per output band. Flatten only the band and
+        # packed row dimensions so each original input column stays aligned.
+        shifts = mx.arange(0, 8, 2, mx.uint8).reshape(4, 1, 1)
+        bands = mx.bitwise_and(mx.right_shift(packed_weights, shifts), 3)
+        expanded = bands.reshape(-1, @in_features)
+        expanded = expanded[0...@out_features] if expanded.shape[0] != @out_features
+        expanded.astype(dtype) - 1.0
       end
     end
 
