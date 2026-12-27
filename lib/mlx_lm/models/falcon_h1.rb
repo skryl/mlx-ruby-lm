@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "activations"
 require_relative "shared/decoder"
 require_relative "shared/mamba2"
 require_relative "rope_utils"
@@ -65,15 +66,15 @@ module MlxLm
         end
 
         def call(x, gate = nil)
-          x = MLX::NN.silu(gate) * x if gate && !@norm_before_gate
+          x = Activations.swiglu(gate, x) if gate && !@norm_before_gate
           x = MLX::Core.rms_norm(x, weight, @eps)
-          gate && @norm_before_gate ? MLX::NN.silu(gate) * x : x
+          gate && @norm_before_gate ? Activations.swiglu(gate, x) : x
         end
       end
 
       class GatedSiLU < MLX::NN::Module
         def call(x, gate)
-          MLX::NN.silu(gate) * x
+          Activations.swiglu(gate, x)
         end
       end
 

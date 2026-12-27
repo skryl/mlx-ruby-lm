@@ -1,3 +1,5 @@
+require_relative "activations"
+
 module MlxLm
   module Models
     module SwitchLayers
@@ -131,7 +133,7 @@ module MlxLm
 
       class SwiGLU < MLX::NN::Module
         def call(x, gate)
-          MLX::NN.silu(gate) * x
+          Activations.swiglu(gate, x)
         end
       end
 

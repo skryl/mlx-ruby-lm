@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "activations"
 require_relative "shared/decoder"
 require_relative "shared/causal_conv"
 require_relative "ssm"
@@ -83,7 +84,7 @@ module MlxLm
             cache[1] = state
             cache.advance(length)
           end
-          out_proj.call((MLX::NN.silu(gate) * out).reshape(batch, length, @width))
+          out_proj.call(Activations.swiglu(gate, out).reshape(batch, length, @width))
         end
       end
 
@@ -126,7 +127,7 @@ module MlxLm
 
         def call(x)
           gate, up = MLX::Core.split(gate_up_proj.call(x), 2, -1)
-          down_proj.call(MLX::NN.silu(gate) * up)
+          down_proj.call(Activations.swiglu(gate, up))
         end
       end
 

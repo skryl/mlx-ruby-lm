@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "activations"
 require_relative "base"
 
 module MlxLm
@@ -94,7 +95,7 @@ module MlxLm
         end
 
         def call(x)
-          mlp_resid.call(MLX::NN.silu(mlp_gate.call(x)) * mlp_linear.call(x))
+          mlp_resid.call(Activations.swiglu(mlp_gate.call(x), mlp_linear.call(x)))
         end
       end
 

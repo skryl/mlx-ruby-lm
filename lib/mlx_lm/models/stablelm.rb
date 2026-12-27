@@ -1,3 +1,4 @@
+require_relative "activations"
 require_relative "rope_utils"
 
 module MlxLm
@@ -80,7 +81,7 @@ module MlxLm
         end
 
         def call(x)
-          down_proj.call(MLX::NN.silu(gate_proj.call(x)) * up_proj.call(x))
+          down_proj.call(Activations.swiglu(gate_proj.call(x), up_proj.call(x)))
         end
       end
 

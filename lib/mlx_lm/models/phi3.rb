@@ -1,3 +1,4 @@
+require_relative "activations"
 require_relative "rope_utils"
 
 module MlxLm
@@ -108,7 +109,7 @@ module MlxLm
           parts = mx.split(x, [hidden_dim], -1)
           gate = parts[0]
           up = parts[1]
-          down_proj.call(MLX::NN.silu(gate) * up)
+          down_proj.call(Activations.swiglu(gate, up))
         end
       end
 

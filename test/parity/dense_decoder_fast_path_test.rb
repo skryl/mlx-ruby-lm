@@ -105,6 +105,24 @@ class DenseDecoderFastPathTest < Minitest::Test
     assert_same_tensor expected, actual
   end
 
+  def test_shared_switch_and_recurrent_gates_preserve_operand_order
+    gate = hidden(1, 3) - 0.5
+    x = hidden(1, 3) + 0.125
+    expected = Models::Activations.swiglu(gate, x)
+    assert_same_tensor expected, Models::SwitchLayers::SwiGLU.new.call(x, gate)
+    assert_same_tensor expected, Models::FalconH1::GatedSiLU.new.call(x, gate)
+
+    [true, false].each do |norm_first|
+      layer = Models::FalconH1::FalconH1RMSNormGated.new(64, norm_before_gate: norm_first)
+      target = if norm_first
+        Models::Activations.swiglu(gate, MX.rms_norm(x, layer.weight, 1e-6))
+      else
+        MX.rms_norm(expected, layer.weight, 1e-6)
+      end
+      assert_same_tensor target, layer.call(x, gate)
+    end
+  end
+
   private
 
   def build_layer(family, quantized: false, dtype: MX.float32, **options)
