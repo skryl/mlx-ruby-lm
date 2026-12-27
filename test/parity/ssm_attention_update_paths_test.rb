@@ -139,6 +139,32 @@ class SsmAttentionUpdatePathsTest < Minitest::Test
     end
   end
 
+  def test_grouped_prefill_matches_cached_steps_with_shared_time_deltas
+    ssm = MlxLm::Models::SSM
+    mx = MLX::Core
+    x = values(2, 7, 6, 4)
+    dt = values(7, 6)
+    heads = values(6)
+    initial = values(2, 6, 4, 5)
+    [1, 2, 3, 6].each do |groups|
+      b = values(2, 7, groups, 5)
+      c = b * 0.5 + 0.1
+      state = initial
+      pieces = Array.new(7) do |i|
+        y, state = ssm.ssm_update_kernel(
+          x[:all, i..i], heads, b[:all, i..i], c[:all, i..i], heads, dt[i..i], heads, state
+        )
+        y
+      end
+      expected = mx.concatenate(pieces, 1)
+      [3, 7, 256].each do |step|
+        out, carry = ssm.ssm_attn(x, heads, b, c, heads, dt, heads, state: initial, step: step)
+        assert_operator (out - expected).abs.max.item, :<, 1e-5
+        assert_operator (carry - state).abs.max.item, :<, 1e-5
+      end
+    end
+  end
+
   private
 
   def values(*shape)
