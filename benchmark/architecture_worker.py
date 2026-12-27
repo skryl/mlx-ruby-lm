@@ -123,8 +123,10 @@ class PythonForwards:
         mx.eval(*self.inputs)
         self.group_size = request["group_size"]
         self.batches = self.groups(request["calls"])
+        start = time.perf_counter_ns()
         self.expected = [self.model(tokens) for tokens in self.inputs]
         mx.eval(*self.expected)
+        elapsed = time.perf_counter_ns() - start
         output = self.expected[0]
         if output.ndim != 3 or output.shape[:2] != self.inputs[0].shape or output.shape[2] < 1:
             raise ValueError(f"Expected full-vocabulary logits, got {output.shape}")
@@ -136,7 +138,12 @@ class PythonForwards:
         # catches accidental state reuse even if both loops make the same error.
         tail = range(request["calls"] - len(self.batches[-1]), request["calls"])
         self.final_expected = [self.expected[i % len(self.inputs)] for i in tail]
-        return {"output_shape": output.shape, "dtype": str(output.dtype), "notes": notes}
+        return {
+            "output_shape": output.shape,
+            "dtype": str(output.dtype),
+            "notes": notes,
+            "initial_ns": elapsed,
+        }
 
     def groups(self, count):
         inputs = list(islice(cycle(self.inputs), count))

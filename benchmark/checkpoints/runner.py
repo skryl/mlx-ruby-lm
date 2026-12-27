@@ -1,4 +1,5 @@
 import json
+import os
 import platform
 import sys
 from pathlib import Path
@@ -15,6 +16,10 @@ from mlx_lm import __version__, load
 from mlx_lm.generate import generate_step
 
 assert __version__ == "0.32.2" and mx.__version__ == "0.33.0"
+if library := os.getenv("BENCHMARK_MLX_LIBRARY"):
+    mapped = {line.split()[-1] for line in Path("/proc/self/maps").read_text().splitlines()}
+    if str(Path(library).resolve()) not in mapped:
+        raise RuntimeError("Unexpected Python MLX runtime")
 model, _ = load(path)
 prompt = mx.array(
     json.loads(Path(__file__).with_name("models.json").read_text())[name]["prompt"],

@@ -192,12 +192,18 @@ module ArchitectureBenchmark
       }
       row[:input_shape] = [1, prompts.first.size]
       row[:atol] = %w[prism_hadamard_qwen35 muse_spark].include?(name) ? 1e-3 : 1e-4
-      row.merge!(python.request("prepare", **data))
-      ruby.request("prepare", **data)
+      initial = python.request("prepare", **data)
+      row[:initial_ns] = {
+        python: initial.delete(:initial_ns),
+        ruby: ruby.request("prepare", **data).fetch(:initial_ns),
+      }
+      row.merge!(initial)
       row[:checkpoint_sha256] = Digest::SHA256.file(data[:checkpoint]).hexdigest
       row[:initial_error] = python.request("check", logits: data[:logits], atol: row[:atol]).fetch(:max_abs_error)
 
-      @workers.each_value { |worker| worker.request("warmup", warmup: @options.fetch(:warmup)) }
+      row[:warmup_ns] = @workers.transform_values do |worker|
+        worker.request("warmup", warmup: @options.fetch(:warmup)).fetch(:elapsed_ns)
+      end
       index = @rows.index(row)
       @options.fetch(:rounds).times do |round|
         order = (index + round).even? ? %i[ruby python] : %i[python ruby]

@@ -8,6 +8,10 @@ raise unless MLX::VERSION.start_with?("0.33.") && MlxLm::VERSION.start_with?("0.
 target = device == 'gpu' ? mx.gpu : mx.cpu
 raise if device == 'gpu' && !mx.metal_is_available
 raise unless mx.default_device == target
+if (library = ENV["BENCHMARK_MLX_LIBRARY"])
+  mapped = File.readlines("/proc/self/maps").map { |line| line.split.last }
+  raise "Unexpected Ruby MLX runtime" unless mapped.include?(File.realpath(library))
+end
 model, = MlxLm.load(path)
 specs = JSON.parse(File.read(File.join(__dir__, "models.json")))
 prompt = mx.array(specs.fetch(name).fetch("prompt"), mx.int32)

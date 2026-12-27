@@ -59,9 +59,12 @@ class RubyForwards
     MX.eval(*@inputs)
     @group_size = request.fetch("group_size")
     @batches = batches(request.fetch("calls"))
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
     @last = @inputs.map { |input| @model.call(input) }
     MX.eval(*@last)
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) - start
     save(request.fetch("logits"))
+    {initial_ns: elapsed}
   end
 
   def batches(count)

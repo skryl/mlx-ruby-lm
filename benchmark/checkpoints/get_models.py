@@ -7,6 +7,9 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+if not __debug__:
+    raise SystemExit("File verification requires Python assertions to be enabled")
+
 source = json.loads(Path(__file__).with_name("models.json").read_text())
 target = Path(sys.argv[1])
 

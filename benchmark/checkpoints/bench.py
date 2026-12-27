@@ -1,4 +1,4 @@
-"""Paired, alternating, single-request inference timing. Use released packages."""
+"""Alternate Ruby and Python generation on pinned public checkpoints."""
 
 import argparse
 import contextlib
