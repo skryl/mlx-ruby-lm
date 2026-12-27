@@ -152,6 +152,29 @@ class PythonForwards:
         self.last = outputs
         return {"elapsed_ns": elapsed}
 
+    def profile(self):
+        # Keep instrumentation and the initial collection out of paired rounds.
+        gc.collect()
+        mx.reset_peak_memory()
+        start_bytes = mx.get_active_memory()
+        before = sum(g["collections"] for g in gc.get_stats())
+        graph = evaluation = 0
+        for group in self.batches:
+            start = time.perf_counter_ns()
+            outputs = [self.model(tokens) for tokens in group]
+            built = time.perf_counter_ns()
+            mx.eval(*outputs)
+            graph += built - start
+            evaluation += time.perf_counter_ns() - built
+        return {
+            "graph_ns": graph,
+            "eval_ns": evaluation,
+            "start_bytes": start_bytes,
+            "end_bytes": mx.get_active_memory(),
+            "peak_bytes": mx.get_peak_memory(),
+            "collections": sum(g["collections"] for g in gc.get_stats()) - before,
+        }
+
     def check(self, request):
         ruby = mx.load(request["logits"])
         if len(ruby) != len(self.last):
@@ -188,6 +211,8 @@ class PythonForwards:
             return self.measure(self.groups(request["warmup"]))
         if op == "measure":
             return self.measure(self.batches)
+        if op == "profile":
+            return self.profile()
         raise ValueError(f"unknown request {op}")
 
 

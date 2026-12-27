@@ -13,6 +13,8 @@ class ArchitectureBenchmarkTest < Minitest::Test
     assert_equal Suite::PROMPTS.size, defaults.fetch(:group_size)
     assert defaults.fetch(:rounds).even?
     assert_operator defaults.fetch(:warmup), :>=, Suite::PROMPTS.size
+    refute defaults[:profile]
+    assert Suite.parse(%w[--profile])[:profile]
     opts = Suite.parse(%w[--models llama,Klear --mode sync --device gpu --calls 5])
     assert_equal %w[llama Klear], opts.fetch(:models)
     assert_equal 1, opts.fetch(:group_size)

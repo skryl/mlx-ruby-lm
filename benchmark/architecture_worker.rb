@@ -80,12 +80,36 @@ class RubyForwards
     {}
   end
 
+  # An extra round with instrumentation. Leave the timed loop unchanged.
+  def profile
+    GC.start
+    MX.reset_peak_memory
+    start_bytes = MX.get_active_memory
+    before = GC.stat
+    graph = evaluation = 0
+    @batches.each do |group|
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+      outputs = group.map { |input| @model.call(input) }
+      built = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+      MX.eval(*outputs)
+      graph += built - start
+      evaluation += Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) - built
+    end
+    after = GC.stat
+    {
+      graph_ns: graph, eval_ns: evaluation, start_bytes: start_bytes, end_bytes: MX.get_active_memory,
+      peak_bytes: MX.get_peak_memory, objects: after[:total_allocated_objects] - before[:total_allocated_objects],
+      collections: after[:count] - before[:count], gc_ms: after[:time] - before[:time],
+    }
+  end
+
   def execute(request)
     case request.fetch("op")
     when "info" then info
     when "prepare" then prepare(request)
     when "warmup" then measure(batches(request.fetch("warmup")))
     when "measure" then measure(@batches)
+    when "profile" then profile
     when "save" then save(request.fetch("logits"))
     else raise ArgumentError, "unknown request"
     end

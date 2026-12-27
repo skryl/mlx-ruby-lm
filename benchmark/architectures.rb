@@ -75,7 +75,7 @@ module ArchitectureBenchmark
       @report = {
         benchmark: "synthetic_forward", format_version: 1, started_at: Time.now.utc.iso8601,
         scope: selected.sort == entries.keys ? "registry" : "subset",
-        settings: options.slice(:device, :mode, :group_size, :rounds, :calls, :warmup, :timeout),
+        settings: options.slice(:device, :mode, :group_size, :rounds, :calls, :warmup, :timeout, :profile),
         prompts: PROMPTS, environment: ENV.to_h.slice(
           "MLX_DISABLE_COMPILE", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
           "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS", "RAYON_NUM_THREADS", "RUBY_YJIT_ENABLE"
@@ -209,6 +209,9 @@ module ArchitectureBenchmark
       ruby.request("save", logits: logits)
       row[:timed_error] = python.request("check", logits: logits, atol: row[:atol]).fetch(:max_abs_error)
       row.merge!(Metrics.measure(row.fetch(:pairs), data[:calls]))
+      if @options[:profile]
+        row[:profile] = @workers.transform_values { |worker| worker.request("profile") }
+      end
       row[:status] = "passed"
     end
 
@@ -238,6 +241,7 @@ module ArchitectureBenchmark
       o.on("--rounds N", Integer, "Paired rounds per model (8)") { |v| options[:rounds] = v }
       o.on("--calls N", Integer, "Forward calls per round per runtime (32)") { |v| options[:calls] = v }
       o.on("--warmup N", Integer, "Untimed calls per runtime (8)") { |v| options[:warmup] = v }
+      o.on("--profile", "Collect graph, evaluation and memory diagnostics after timing") { options[:profile] = true }
       o.on("--timeout N", Integer, "Seconds per worker command (180)") { |v| options[:timeout] = v }
       o.on("--reference PATH", "Local Python mlx-lm git repository") { |v| options[:reference] = v }
       o.on("--output PATH", "JSON report file") { |v| options[:output] = v }
