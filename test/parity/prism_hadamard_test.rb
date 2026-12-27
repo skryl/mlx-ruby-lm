@@ -32,12 +32,16 @@ class PrismHadamardTest < Minitest::Test
 
   def test_text_and_vision_namespace_checkpoints_match_python
     Dir.mktmpdir do |dir|
+      # On Apple silicon Python defaults to Metal even during the Ruby CPU suite.
+      # Compare the float16 quantized operations on the same device.
+      device = MX.default_device == MX.gpu ? "gpu" : "cpu"
       logits = python_eval(<<~PY)
         import json, os
         import mlx.core as mx
         from mlx_lm.models import prism_hadamard_qwen35 as prism
         from mlx.utils import tree_flatten
 
+        mx.set_default_device(mx.#{device})
         config = json.loads(#{CONFIG.to_json.to_json})
         mx.random.seed(9)
         model = prism.Model(prism.ModelArgs.from_dict(config))

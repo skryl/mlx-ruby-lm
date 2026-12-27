@@ -5,6 +5,8 @@ require_relative "../../lib/mlx_lm/models/nemotron_h"
 require_relative "../../lib/mlx_lm/models/plamo2"
 
 class NemotronHPlamo2ModelsTest < Minitest::Test
+  include ParityTestHelpers
+
   def setup
     @mx = MLX::Core
   end
@@ -73,7 +75,12 @@ class NemotronHPlamo2ModelsTest < Minitest::Test
     assert_equal 2, cache.length
     assert_instance_of MlxLm::ArraysCache, cache.first
     assert_instance_of MlxLm::KVCache, cache.last
-    assert_equal output.to_a, model.call(tokens, cache: cache).to_a
+    # A cached attention pass may accumulate float32 values in a different order.
+    cached = model.call(tokens, cache: cache)
+    assert_equal output.shape, cached.shape
+    assert_equal output.dtype, cached.dtype
+    assert_arrays_close(output.to_a, cached.to_a, atol: 1e-6, msg: "Nemotron-H cached logits")
+    assert_equal tokens.shape.last, cache.last.offset
   end
 end
 
