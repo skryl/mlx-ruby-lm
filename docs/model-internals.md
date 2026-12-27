@@ -56,6 +56,26 @@ The inventory compares architecture filenames and aliases with the pinned Python
 
 For paired timing across the same miniature models, see [Compare model forward passes with Python](architecture-benchmarks.md).
 
+## Repeated inference
+
+Calling `model.eval` selects inference behavior. On supported MLX bindings,
+the fourth consecutive plain forward with the same token shape, dtype and
+stream prepares one reusable graph. A new signature replaces the old one.
+Each call still computes the full output using its current token IDs and
+weights. No prompt or logits are memoized.
+
+The CPU path replays lazy MLX primitives. The GPU path uses MLX compilation.
+The model checks parameter handles, child layers, configuration and forward
+methods before reuse. Changing them discards the graph. Training, tracing,
+custom layers and explicit masks or embeddings use ordinary dispatch.
+Generation uses a separate path that updates the live prompt cache.
+
+Use `MLX::Core.disable_compile` for eager execution when debugging custom
+layers or changing behavior outside the model's own state. Call
+`MLX::Core.enable_compile` to enable fresh traces. Both settings apply
+to the process. For performance comparisons, measure setup separately
+from repeated calls.
+
 ## Compare ONNX Runtime with Ruby
 
 The optional `onnx:runtime` task checks the exported logits on CPU. Install the following Python packages in a virtual environment. They are separate from the normal Ruby runtime and CI dependencies.

@@ -47,6 +47,8 @@ bundle exec mlx_lm convert --model /path/to/model --mlx-path ./packed --quantize
 
 Run `bundle exec mlx_lm --help` to list the commands. In a source checkout, use `bundle exec ruby exe/mlx_lm` to avoid a name collision with the Python CLI. The [CLI guide](docs/cli.md) also covers local fine-tuning, cached prompts, benchmarks and perplexity.
 
+See [benchmarking against Python](docs/architecture-benchmarks.md) to compare forward passes across the model registry or measure prompt processing and cached decoding on trained checkpoints.
+
 ## Documentation
 
 - [Installation and tests](docs/installation.md)

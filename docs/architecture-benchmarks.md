@@ -5,8 +5,10 @@
 The [architecture benchmark](../benchmark/architectures.rb) compares Ruby and
 Python on the same small, seeded text models. It measures a complete forward
 pass, from integer token IDs to evaluated vocabulary logits. This exposes the
-cost of building and running a model on small inputs. For cached decoding and
-token generation on trained weights, use the [checkpoint benchmark](evaluation-conversion.md#benchmarking).
+cost of building and running a model on small inputs. For generation on
+trained weights, use the [paired checkpoint benchmark](#trained-checkpoints).
+The [Ruby CLI benchmark](evaluation-conversion.md#benchmarking) measures
+one model without a Python worker.
 
 ## Run from a source checkout
 
@@ -23,13 +25,20 @@ bundle exec rake test:deps
 export PYTHON_BIN="$PWD/.venv-test/bin/python"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=1
 
+# Linux only, to match the MLX shared library and BLAS implementation
+if [ "$(uname -s)" = Linux ]; then
+  runtime=$("$PYTHON_BIN" -I -c 'import mlx.core, pathlib; print(pathlib.Path(mlx.core.__file__).parent / "lib")')
+  export LD_LIBRARY_PATH="$runtime${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export BENCHMARK_MLX_LIBRARY="$runtime/libmlx.so"
+fi
+
 # Quick coverage check for one release model and one newer model
 bundle exec ruby benchmark/architectures.rb --models llama,qwen4_exp \
   --device cpu --rounds 2 --warmup 4 --calls 4 --output tmp/smoke.json
 
 # Full suite
-bundle exec ruby benchmark/architectures.rb --device cpu --output tmp/forward-cpu.json
-bundle exec ruby benchmark/architectures.rb --device gpu --output tmp/forward-metal.json
+bundle exec ruby benchmark/architectures.rb --device cpu --profile --output tmp/forward-cpu.json
+bundle exec ruby benchmark/architectures.rb --device gpu --profile --output tmp/forward-metal.json
 ```
 
 Use the GPU command on a Metal Mac. Both workers verify the requested device
@@ -37,6 +46,10 @@ before timing. There is no CPU fallback for a missing GPU. Keep the machine
 otherwise idle and run the two commands sequentially. The first run can
 include native kernel compilation during setup. The harness retains the
 libraries' compilation settings and records `MLX_DISABLE_COMPILE` when set.
+The Linux workers verify the shared library in `/proc/self/maps` when
+`BENCHMARK_MLX_LIBRARY` is set. Different BLAS builds can affect both timing
+and floating-point rounding. Leave these environment variables scoped to
+the comparison shell.
 
 For an installed-gem comparison, keep the benchmark checkout and its Python
 environment. From a separate directory with the installed Ruby gems active,
@@ -106,3 +119,57 @@ ratios. A value of 1 means equal speed. At 0.8, Ruby takes 1.25 times as long.
 a nonzero exit. Completed rows remain in the report. The runner withholds
 the aggregate if any requested model is missing or failed. Compare only
 matching workloads, devices and settings.
+
+## Setup and memory
+
+The per-model `initial_ns` values cover the first group of four forwards
+through evaluation, after model loading. They include any graph setup or
+kernel compilation triggered by that group. `warmup_ns` covers the subsequent
+warmup calls. Each runtime keeps its process alive across architectures.
+For one-off requests, account for setup before drawing conclusions from
+the steady-state ratio.
+
+`--profile` adds a separate instrumented round after the output checks.
+The workers collect garbage and reset the MLX peak counters before this
+round. `profile` separates time building graphs from time in `eval`. It
+also records active and peak MLX bytes and Ruby object allocations. The
+evaluation interval includes dispatch and waiting for the device. It
+does not isolate kernel time. These timings never enter the speed ratio.
+
+For eligible [stateless inference](model-internals.md#repeated-inference),
+Ruby can reuse the graph while passing live inputs and weights. To measure
+eager dispatch in both workers, start the command with
+`MLX_DISABLE_COMPILE=1`. Use the same setting for the complete comparison.
+
+## Trained checkpoints
+
+The [checkpoint manifest](../benchmark/checkpoints/models.json) pins model
+revisions, file digests and 128 prompt IDs for SmolLM-135M-Instruct (4-bit),
+SmolLM2-135M-Instruct (BF16) and Qwen3-0.6B (4-bit). Allow about 670 MiB for
+the public weights. Run the following from the same checkout and shell as
+above. Use `--device gpu` on Apple silicon with Metal.
+
+```bash
+"$PYTHON_BIN" -I benchmark/checkpoints/get_models.py tmp/checkpoints
+"$PYTHON_BIN" -I benchmark/checkpoints/bench.py --device cpu --bundle \
+  --models tmp/checkpoints --output tmp/checkpoints-cpu.json
+```
+
+The download step checks each SHA-256 digest. The benchmark verifies them
+again and loads the files offline. `--bundle` selects the Ruby checkout.
+Omit it to test installed gems. Use `--only SmolLM2` for a quick check.
+Each model gets two warmups and six measured pairs in alternating order.
+The clock starts with existing token IDs and a fresh cache. Time to first
+token includes prompt processing and the generator's initial lookahead.
+Prompt throughput divides 128 by that time. Decode throughput counts the
+following 32 greedy tokens. The benchmark retains every token ID and fails
+if any repetition or language produces a different sequence.
+
+The [performance workflow](../.github/workflows/performance.yml) runs the
+architecture comparison on Linux CPU and macOS Metal. It also runs the
+three checkpoints on Metal. The `cpu_checkpoints` option includes the
+longer Linux generation run. `compare_release` repeats the measurements
+with checksum-verified published gems on the same runner. On a push to
+`perf/python-parity`, the head commit markers `[cpu checkpoints]` and
+`[compare release]` select those options. The uploaded JSON and
+`environment.txt` record the device, revisions and individual trials.
