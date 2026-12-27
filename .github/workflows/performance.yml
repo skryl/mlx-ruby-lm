@@ -7,6 +7,10 @@ on:
         description: Include real checkpoint generation on CPU (can take hours)
         type: boolean
         default: false
+      compare_release:
+        description: Also measure the unmodified RubyGems releases on this runner
+        type: boolean
+        default: false
   push:
     branches: [perf/python-parity]
     paths:
@@ -38,8 +42,11 @@ jobs:
       OMP_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
       TOKENIZERS_PARALLELISM: 'false'
+      RAYON_NUM_THREADS: '1'
       DEVICE: ${{ matrix.device }}
       MLX_DEFAULT_DEVICE: ${{ matrix.device }}
+      COMPARE_RELEASE: ${{ inputs.compare_release || contains(github.event.head_commit.message, '[compare release]') }}
+      CPU_CHECKPOINTS: ${{ inputs.cpu_checkpoints || contains(github.event.head_commit.message, '[cpu checkpoints]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -68,6 +75,14 @@ jobs:
         with:
           ruby-version: '4.0.1'
           bundler-cache: true
+      - name: Use the same MLX and BLAS binaries in the Linux comparison
+        if: runner.os == 'Linux'
+        run: |
+          set -eo pipefail
+          lib=$(python -I -c 'import mlx.core, pathlib; print(pathlib.Path(mlx.core.__file__).parent / "lib")')
+          test -f "$lib/libmlx.so"
+          echo "LD_LIBRARY_PATH=$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "BENCHMARK_MLX_LIBRARY=$lib/libmlx.so" >> "$GITHUB_ENV"
       - name: Record runtime versions and verify the device
         run: |
           set -eo pipefail
@@ -86,7 +101,14 @@ jobs:
               p RUBY_DESCRIPTION, MLX::VERSION, MlxLm::VERSION, mx.device_info
               p $LOADED_FEATURES.grep(%r{/mlx/native|/mlx_lm\.rb})
             '
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              sha256sum "$BENCHMARK_MLX_LIBRARY"
+              ldd "$BENCHMARK_MLX_LIBRARY" | grep -E "blas|lapack"
+            fi
           } | tee tmp/timings/environment.txt
+      - name: Verify packed BitNet inference and transform fallbacks
+        if: matrix.device == 'gpu'
+        run: MLX_REQUIRE_GPU=1 bundle exec ruby -Itest test/parity/bitlinear_quantization_test.rb
       - name: Compare real checkpoints on Metal
         if: matrix.device == 'gpu'
         run: |
@@ -96,14 +118,35 @@ jobs:
       - name: Compare all architectures
         if: ${{ !cancelled() && hashFiles('tmp/timings/environment.txt') != '' }}
         run: |
-          bundle exec ruby benchmark/architectures.rb --device "$DEVICE" \
+          bundle exec ruby benchmark/architectures.rb --device "$DEVICE" --profile \
             --output "tmp/timings/architectures-$DEVICE.json"
       - name: Compare real checkpoints on CPU
-        if: ${{ inputs.cpu_checkpoints }}
+        if: matrix.device == 'cpu' && env.CPU_CHECKPOINTS == 'true'
         run: |
           python -I benchmark/checkpoints/get_models.py "$RUNNER_TEMP/models"
           python -I benchmark/checkpoints/bench.py --bundle --device cpu \
             --models "$RUNNER_TEMP/models" --output tmp/timings/cpu.json
+      - name: Repeat the comparison with the published gems on this runner
+        if: ${{ !cancelled() && env.COMPARE_RELEASE == 'true' && hashFiles('tmp/timings/environment.txt') != '' }}
+        run: |
+          set -eo pipefail
+          export GEM_HOME="$RUNNER_TEMP/release-gems"
+          export GEM_PATH="$GEM_HOME:$(gem env path)"
+          (
+            cd "$(mktemp -d)"
+            gem fetch mlx -v 0.33.0 --clear-sources --source https://rubygems.org
+            gem fetch mlx-ruby-lm -v 0.33.0 --clear-sources --source https://rubygems.org
+            echo 'e362039b61c74e08b434cec965607aff0cdc339944b6e3af59624a46af790f2d  mlx-0.33.0.gem' | shasum -a 256 --check -
+            echo 'f823e6fee04945f40cf8ec2ffb0d2056c29340c4ceb657428e3eb0e87e28d4fe  mlx-ruby-lm-0.33.0.gem' | shasum -a 256 --check -
+            gem install --no-document ./mlx-0.33.0.gem
+            gem install --no-document ./mlx-ruby-lm-0.33.0.gem
+          )
+          ruby benchmark/architectures.rb --device "$DEVICE" --profile \
+            --output "tmp/timings/release-architectures-$DEVICE.json"
+          if [[ "$DEVICE" == gpu || "$CPU_CHECKPOINTS" == true ]]; then
+            python -I benchmark/checkpoints/bench.py --device "$DEVICE" \
+              --models "$RUNNER_TEMP/models" --output "tmp/timings/release-$DEVICE.json"
+          fi
       - name: Preserve individual results
         if: always()
         uses: actions/upload-artifact@v4

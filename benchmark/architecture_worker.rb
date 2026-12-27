@@ -19,6 +19,12 @@ class RubyForwards
     raise "MLX evaluation failed" unless MX.arange(4, stream: device).sum.item == 6
 
     libraries = $LOADED_FEATURES.grep(%r{/(?:mlx(?:_lm)?\.rb|mlx/native\.(?:so|bundle))\z})
+    if (runtime = ENV["BENCHMARK_MLX_LIBRARY"])
+      mapped = File.readlines("/proc/self/maps").map { |line| line.split.last }.uniq
+      raise "Ruby is using a different MLX binary" unless mapped.include?(File.realpath(runtime))
+
+      libraries << runtime
+    end
     {
       ruby: RUBY_DESCRIPTION, mlx: MLX::VERSION, mlx_lm: MlxLm::VERSION,
       device: name, device_info: MX.device_info(device),

@@ -196,12 +196,18 @@ class PythonForwards:
     def execute(self, request):
         op = request["op"]
         if op == "info":
+            library = os.environ.get("BENCHMARK_MLX_LIBRARY")
+            if library:
+                maps = Path("/proc/self/maps").read_text().splitlines()
+                if str(Path(library).resolve()) not in {line.split()[-1] for line in maps}:
+                    raise RuntimeError("Python is using a different MLX binary")
             return {
                 "python": platform.python_version(),
                 "mlx": mx.__version__,
                 "device": self.device,
                 "device_info": mx.device_info(),
                 "executable": sys.executable,
+                "library": library,
             }
         if op == "prepare":
             return self.prepare(request)
