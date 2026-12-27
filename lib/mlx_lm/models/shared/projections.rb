@@ -51,38 +51,47 @@ module MlxLm
             if a.instance_of?(MLX::NN::QuantizedLinear)
               group_size = a.group_size
               bits = a.bits
-              return unless affine?(a, group_size, bits) && affine?(b, group_size, bits) && affine?(c, group_size, bits)
-              return if output && !affine?(output, group_size, bits)
-            elsif !(dense?(a) && dense?(b) && dense?(c) && (!output || dense?(output)))
-              return
             end
+            return unless compatible_group?(a, b, c, group_size, bits)
+            return if output && !projection?(output, group_size, bits)
+            bias = a.state.key?("bias")
+            output_bias = output && output.state.key?("bias")
 
-            return TRACES.fetch(generation, :dense_mlp) { new(nil, nil) } unless heads || group_size
+            return TRACES.fetch(generation, :dense_mlp) { new(nil, nil) } unless heads || group_size || bias
 
-            key = heads ? [group_size, bits, heads, kv_heads, head_dim, eps, rotary, scale, causal] : [group_size, bits]
+            key = [group_size, bits, bias]
+            key.push(heads, kv_heads, head_dim, eps, rotary, output_bias, scale, causal) if heads
             TRACES.fetch(generation, key) { new(*key) }
           end
 
-          # Adapters, sharded layers, custom projection hooks and bias terms
+          # Adapters, sharded layers, custom hooks and mixed bias layouts
           # retain the ordinary layer call path, even after a warm cache hit.
           def standard?(layer, klass)
             layer.instance_of?(klass) && layer.method(:call).owner == klass
           end
 
-          def dense?(layer)
-            standard?(layer, MLX::NN::Linear) && !layer.state.key?("bias")
+          def compatible_group?(a, b, c, group_size, bits)
+            return false unless projection?(a, group_size, bits) && projection?(b, group_size, bits) &&
+              projection?(c, group_size, bits)
+
+            bias = a.state.key?("bias")
+            b.state.key?("bias") == bias && c.state.key?("bias") == bias
           end
 
-          def affine?(layer, group_size, bits)
-            standard?(layer, MLX::NN::QuantizedLinear) && !layer.state.key?("bias") &&
+          def projection?(layer, group_size, bits)
+            return standard?(layer, MLX::NN::Linear) unless group_size
+
+            standard?(layer, MLX::NN::QuantizedLinear) &&
               layer.mode == "affine" && layer.group_size == group_size && layer.bits == bits
           end
         end
 
-        def initialize(group_size, bits, heads = nil, kv_heads = nil, head_dim = nil,
-                       eps = nil, rotary = nil, scale = nil, causal = false)
+        def initialize(group_size, bits, bias = false, heads = nil, kv_heads = nil, head_dim = nil,
+                       eps = nil, rotary = nil, output_bias = false, scale = nil, causal = false)
           @group_size = group_size
           @bits = bits
+          @bias = bias
+          @output_bias = output_bias
           @heads = heads
           @kv_heads = kv_heads
           @head_dim = head_dim
@@ -94,6 +103,11 @@ module MlxLm
 
         def mlp(x, gate, up, down)
           fn = compiled(x)
+          if @bias
+            params = []
+            append_group(params, gate, up, down, true)
+            return fn.call(x, *params)
+          end
           return fn.call(x, gate.weight, up.weight, down.weight) unless @group_size
 
           fn.call(x, gate.weight, gate.scales, gate.biases, up.weight, up.scales, up.biases,
@@ -107,16 +121,30 @@ module MlxLm
 
         private
 
+        # Quantization offsets ("biases") and an additive output bias
+        # ("bias") are separate live tensors.
+        def append_projection(params, layer, bias)
+          params << layer.weight
+          params.push(layer.scales, layer.biases) if @group_size
+          params << layer.bias if bias
+        end
+
+        def append_group(params, a, b, c, bias)
+          append_projection(params, a, bias)
+          append_projection(params, b, bias)
+          append_projection(params, c, bias)
+        end
+
+        def stride(bias)
+          (@group_size ? 3 : 1) + (bias ? 1 : 0)
+        end
+
         def attention_parameters(a, b, c, q_norm, k_norm, offset, output)
-          params = if @group_size
-            [a.weight, a.scales, a.biases, b.weight, b.scales, b.biases, c.weight, c.scales, c.biases]
-          else
-            [a.weight, b.weight, c.weight]
-          end
+          params = []
+          append_group(params, a, b, c, @bias)
           params.push(q_norm.weight, k_norm.weight) if @eps
           if output
-            params << output.weight
-            params.push(output.scales, output.biases) if @group_size
+            append_projection(params, output, @output_bias)
           elsif @rotary
             params << position(offset)
           end
@@ -155,20 +183,20 @@ module MlxLm
 
         def trace(x, *params)
           if @scale
-            output = params.pop(@group_size ? 3 : 1)
+            output = params.pop(stride(@output_bias))
             offset = 0
           elsif @rotary
             offset = params.pop
           end
           q_weight, k_weight = params.pop(2) if @eps
-          a, b, c = params.each_slice(@group_size ? 3 : 1).to_a
+          a, b, c = params.each_slice(stride(@bias)).to_a
           return gated(x, a, b, c) unless @heads
 
           mx = MLX::Core
           batch, length, = x.shape
-          q = mx.reshape(linear(x, *a), [batch, length, @heads, @head_dim])
-          k = mx.reshape(linear(x, *b), [batch, length, @kv_heads, @head_dim])
-          v = mx.reshape(linear(x, *c), [batch, length, @kv_heads, @head_dim])
+          q = mx.reshape(linear(x, a), [batch, length, @heads, @head_dim])
+          k = mx.reshape(linear(x, b), [batch, length, @kv_heads, @head_dim])
+          v = mx.reshape(linear(x, c), [batch, length, @kv_heads, @head_dim])
           q = mx.rms_norm(q, q_weight, @eps) if @eps
           k = mx.rms_norm(k, k_weight, @eps) if @eps
           q = mx.transpose(q, HEAD_AXES)
@@ -187,17 +215,23 @@ module MlxLm
         def output_projection(out, batch, length, output)
           mx = MLX::Core
           out = mx.transpose(out, HEAD_AXES) unless length == 1
-          linear(mx.reshape(out, [batch, length, @heads * @head_dim]), *output)
+          linear(mx.reshape(out, [batch, length, @heads * @head_dim]), output)
         end
 
         def gated(x, gate, up, down)
-          linear(MLX::NN.silu(linear(x, *gate)) * linear(x, *up), *down)
+          linear(MLX::NN.silu(linear(x, gate)) * linear(x, up), down)
         end
 
-        def linear(x, weight, scales = nil, biases = nil)
-          return MLX::Core.matmul(x, weight.T) unless @group_size
+        def linear(x, params)
+          mx = MLX::Core
+          unless @group_size
+            weight, bias = params
+            return bias ? mx.addmm(bias, x, weight.T) : mx.matmul(x, weight.T)
+          end
 
-          MLX::Core.quantized_matmul(x, weight, scales, biases, true, @group_size, @bits, "affine")
+          weight, scales, biases, bias = params
+          output = mx.quantized_matmul(x, weight, scales, biases, true, @group_size, @bits, "affine")
+          bias ? mx.add(output, bias) : output
         end
       end
     end

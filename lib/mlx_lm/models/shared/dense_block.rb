@@ -46,19 +46,20 @@ module MlxLm
               return unless (eps = q_norm.eps) == k_norm.eps
             end
 
-            q = attention.q_proj
-            layers = [q, attention.k_proj, attention.v_proj, attention.o_proj, mlp.gate_proj, mlp.up_proj, mlp.down_proj]
+            layers = [attention.q_proj, attention.k_proj, attention.v_proj, attention.o_proj,
+                      mlp.gate_proj, mlp.up_proj, mlp.down_proj]
+            q, k, v, output, gate, up, down = layers
             if q.instance_of?(MLX::NN::QuantizedLinear)
               group = q.group_size
               bits = q.bits
-              return unless layers.all? { |layer| affine?(layer, group, bits) }
-            else
-              return unless layers.all? { |layer| dense?(layer) }
             end
+            return unless compatible_group?(q, k, v, group, bits) && projection?(output, group, bits)
+            return unless compatible_group?(gate, up, down, group, bits)
 
             rotary = [rotation.dims, rotation.traditional, rotation.base, rotation.scale]
-            key = [group, bits, attention.n_heads, attention.n_kv_heads, attention.head_dim, eps,
-                   rotary, attention.scale, cache.nil? && !mask.nil?, first.eps, !cache.nil?]
+            key = [group, bits, q.state.key?("bias"), attention.n_heads, attention.n_kv_heads, attention.head_dim,
+                   eps, rotary, output.state.key?("bias"), attention.scale, cache.nil? && !mask.nil?,
+                   first.eps, gate.state.key?("bias"), !cache.nil?]
             graph = TRACES.fetch(generation, key) { new(*key) }
             graph.run(x, first, second, q_norm, k_norm, mask, cache, layers)
           end
@@ -86,11 +87,14 @@ module MlxLm
         end
         private_constant :InputProjections
 
-        def initialize(*config, norm_eps, cached)
+        def initialize(*config, norm_eps, mlp_bias, cached)
           super(*config)
           @norm_eps = norm_eps
+          @mlp_bias = mlp_bias
           if cached
-            @inputs = InputProjections.new(@group_size, @bits, @heads, @kv_heads, @head_dim, @eps, @rotary, norm_eps)
+            @inputs = InputProjections.new(
+              @group_size, @bits, @bias, @heads, @kv_heads, @head_dim, @eps, @rotary, norm_eps
+            )
           end
         end
 
@@ -99,25 +103,21 @@ module MlxLm
           if @inputs
             q, k, v = @inputs.run(x, first, q, k, v, q_norm, k_norm, cache.offset)
             input = Models.update_and_attend(q, k, v, cache: cache, scale: @scale, mask: mask)
-            params = @group_size ? [output.weight, output.scales, output.biases] : [output.weight]
+            params = []
+            append_projection(params, output, @output_bias)
           else
             input = first.weight
             params = attention_parameters(q, k, v, q_norm, k_norm, 0, output)
           end
-          if @group_size
-            params.push(gate.weight, gate.scales, gate.biases, up.weight, up.scales, up.biases,
-                        down.weight, down.scales, down.biases)
-          else
-            params.push(gate.weight, up.weight, down.weight)
-          end
+          append_group(params, gate, up, down, @mlp_bias)
           compiled(x).call(x, input, second.weight, *params)
         end
 
         private
 
         def trace(x, input, second, *params)
-          stride = @group_size ? 3 : 1
-          gate, up, down = params.pop(3 * stride).each_slice(stride).to_a
+          width = stride(@mlp_bias)
+          gate, up, down = params.pop(3 * width).each_slice(width).to_a
           attended = if @inputs
             output_projection(input, x.shape_at(0), x.shape_at(1), params)
           else

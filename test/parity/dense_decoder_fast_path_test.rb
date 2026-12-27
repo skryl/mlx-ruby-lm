@@ -256,6 +256,31 @@ class DenseDecoderFastPathTest < Minitest::Test
     assert_same_tensor expected, mlp.call(x)
   end
 
+  def test_live_additive_bias_is_separate_from_affine_offsets
+    [false, true].each do |quantized|
+      layer = build_layer(Llama, attention_bias: true, mlp_bias: true, quantized: quantized)
+      x = hidden(1, 3)
+      MX.eval(layer.call(x, mask: "causal"))
+      [layer.self_attn.q_proj, layer.self_attn.o_proj, layer.mlp.down_proj].each do |projection|
+        projection.bias = projection.bias + 0.375
+      end
+      assert_same_tensor reference_block(layer, x, "causal"), layer.call(x, mask: "causal")
+      assert_same_tensor reference_mlp(layer.mlp, x), layer.mlp.call(x)
+
+      expected_cache = MlxLm::KVCache.new
+      actual_cache = MlxLm::KVCache.new
+      [x, hidden(1, 1)].each do |input|
+        mask = Models.create_attention_mask(input, actual_cache)
+        expected = reference_block(layer, input, mask, expected_cache)
+        assert_same_tensor expected, layer.call(input, mask: mask, cache: actual_cache)
+      end
+
+      layer.mlp.up_proj.state.delete("bias")
+      layer.self_attn.v_proj.state.delete("bias")
+      assert_same_tensor reference_block(layer, x, "causal"), layer.call(x, mask: "causal")
+    end
+  end
+
   def test_swiglu_varied_shapes_and_mlp_gradients
     [[1, 1, 32], [2, 5, 64], [1, 2, 3, 16]].each do |shape|
       gate = MX.ones(shape)
