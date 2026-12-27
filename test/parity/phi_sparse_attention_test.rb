@@ -66,6 +66,56 @@ class PhiSparseAttentionTest < Minitest::Test
     assert_raises(ArgumentError) { PHI::Attention.new(invalid, 0) }
   end
 
+  def test_sparse_attention_matches_expanded_mask_at_local_window_boundaries
+    mx = MLX::Core
+    config = PHI_CONFIG.merge("blocksparse_num_local_blocks" => 2)
+    attention = PHI::Attention.new(PHI::ModelArgs.from_dict(config), 0)
+    [[1, 33], [32, 64], [32, 65], [33, 64], [35, 79]].each do |length, total|
+      q = mx.random_uniform([1, 4, length, 4], -1.0, 1.0, mx.float32)
+      k = mx.random_uniform([1, 2, total, 4], -1.0, 1.0, mx.float32)
+      v = mx.random_uniform(k.shape, -1.0, 1.0, mx.float32)
+      mask = MlxLm::Models.create_causal_mask(length, offset: total - length)
+      _, dense = attention.block_sparse_mask(length, total)
+      scores = mx.matmul(q * 0.25, mx.repeat(k, 2, 1).swapaxes(-1, -2)) + mask
+      scores = mx.where(dense.reshape(4, length, total), scores, -Float::INFINITY)
+      expected = mx.matmul(mx.softmax(scores, axis: -1, precise: true), mx.repeat(v, 2, 1))
+      actual = attention.send(:block_sparse_attention, q, k, v, nil, mask)
+      assert_operator (actual - expected).abs.max.item, :<, 1e-5
+    end
+  end
+
+  def test_gegelu_interleaved_channels_and_changing_limits
+    mx = MLX::Core
+    pairs = [[-2.0, 3.0], [2.0, -3.0], [0.4, 1.7]]
+    x = mx.array([pairs.flatten])
+    [0.5, 2.5, 0.5].each do |limit|
+      expected = pairs.map do |gate, linear|
+        gate = [gate, limit].min
+        gate / (1.0 + Math.exp(-1.702 * gate)) * (linear.clamp(-limit, limit) + 1.0)
+      end
+      assert_arrays_close expected, PHI.gegelu(x, limit).to_a
+    end
+  end
+
+  def test_width_scaling_preserves_embedding_hooks_quantization_and_input_gradients
+    mx = MLX::Core
+    config = PHI_CONFIG.merge("hidden_size" => 32, "vocab_size" => 96, "mup_width_multiplier" => 3.0)
+    model = PHI::Model.new(PHI::ModelArgs.from_dict(config))
+    x = mx.random_uniform([2, 3, 32], -1.0, 1.0, mx.float32)
+    project = ->(input) { model.send(:project_logits, input) }
+    reference = ->(input) { model.model.embed_tokens.as_linear(input) / 3.0 }
+    assert_operator (project.call(x) - reference.call(x)).abs.max.item, :<, 1e-5
+    expected = mx.grad(->(input) { reference.call(input).sum }).call(x)
+    actual = mx.grad(->(input) { project.call(input).sum }).call(x)
+    assert_operator (actual - expected).abs.max.item, :<, 1e-5
+
+    embedding = model.model.embed_tokens
+    embedding.define_singleton_method(:as_linear) { |input| super(input) + 2.0 }
+    assert_operator (project.call(x) - reference.call(x)).abs.max.item, :<, 1e-5
+    model.model.embed_tokens = embedding.to_quantized(group_size: 32, bits: 4)
+    assert_operator (project.call(x) - reference.call(x)).abs.max.item, :<, 1e-5
+  end
+
   def test_router_trainable_probabilities_exclude_dropped_experts
     mx = MLX::Core
     gates = mx.array([[0.2, -0.1, 0.8, 1.4]])
