@@ -4,9 +4,7 @@ module MlxLm
       module_function
 
       def rms_norm(x, eps: 1e-5)
-        mx = MLX::Core
-        variance = mx.mean(mx.square(x), -1, true)
-        mx.multiply(x, mx.rsqrt(mx.add(variance, eps)))
+        MLX::Core.rms_norm(x, nil, eps)
       end
 
       def softcap(logits, cap: 15.0)
@@ -68,11 +66,7 @@ module MlxLm
           queries = Nanochat.rms_norm(queries)
           keys = Nanochat.rms_norm(keys)
 
-          if cache
-            keys, values = cache.update_and_fetch(keys, values)
-          end
-
-          output = Models.scaled_dot_product_attention(queries, keys, values, cache: cache, scale: @scale, mask: mask)
+          output = Models.update_and_attend(queries, keys, values, cache: cache, scale: @scale, mask: mask)
           output = output.transpose([0, 2, 1, 3]).reshape([b, l, @hidden_size])
           c_proj.call(output)
         end
