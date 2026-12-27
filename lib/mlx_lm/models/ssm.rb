@@ -136,7 +136,29 @@ module MlxLm
         )
       end
 
+      # Keep a single CPU decode plan. Only the numeric clamp limits are
+      # captured. State, weights and activations are fresh on every token,
+      # and the runtime re-records on changes to shape, dtype or stream.
+      def decode_plan(time_step_limit)
+        limits = time_step_limit.dup.freeze
+        [limits, MLX::Core::Fast.compile_graph(->(*inputs) { step_ops(*inputs, limits) })]
+      end
+      private_class_method :decode_plan
+
       def ssm_update_kernel(x, a_log, b, c, d, dt, dt_bias, state, time_step_limit = [0.001, 100.0])
+        mx = MLX::Core
+        if mx::Fast.respond_to?(:compile_graph) && mx.default_device.type == :cpu &&
+            time_step_limit.is_a?(Array) && time_step_limit.size == 2 && time_step_limit.all?(Numeric) &&
+            [x, a_log, b, c, d, dt, dt_bias, state].all? { |input| mx.compile_key(input) }
+          plan = @decode
+          plan = @decode = decode_plan(time_step_limit) unless plan && plan.first == time_step_limit
+          return plan.last.call(x, a_log, b, c, d, dt, dt_bias, state)
+        end
+
+        step_ops(x, a_log, b, c, d, dt, dt_bias, state, time_step_limit)
+      end
+
+      def step_ops(x, a_log, b, c, d, dt, dt_bias, state, time_step_limit)
         mx = MLX::Core
         batch, length, heads, head_dim = x.shape
         raise ArgumentError, "single-token SSM update requires length 1" unless length == 1
@@ -145,7 +167,8 @@ module MlxLm
         repeats = heads / groups
         dt = compute_dt(dt, dt_bias, time_step_limit)
         dt = mx.broadcast_to(dt, [batch, length, heads]) if dt.ndim == 2
-        if mx.metal_is_available && mx.default_device.type == :gpu
+        if mx.metal_is_available && mx.default_device.type == :gpu && x.respond_to?(:tracer?) &&
+            [x, a_log, b, c, d, dt, state].none?(&:tracer?)
           @kernel ||= make_ssm_kernel
           return @kernel.call(
             inputs: [x, a_log, b, c, d, dt, state], output_shapes: [x.shape, state.shape],
@@ -157,16 +180,19 @@ module MlxLm
           )
         end
 
-        # The same one-step recurrence runs on CPU and other devices.
+        # Broadcast each group's input vector once across its channels.
+        # The readout is a matrix product over the updated state.
         delta = dt.reshape(batch, heads, 1, 1)
         decay = mx.exp(-delta * mx.exp(a_log.astype(mx.float32)).reshape(1, heads, 1, 1))
-        b = mx.repeat(b, repeats, 2).reshape(batch, heads, 1, state_dim)
-        c = mx.repeat(c, repeats, 2).reshape(batch, heads, 1, state_dim)
-        input = x.astype(mx.float32).reshape(batch, heads, head_dim, 1)
-        updated = decay * state + input * delta * b
-        out = (updated * c).sum(-1).reshape(x.shape) + x * d.reshape(1, 1, heads, 1)
-        [out.astype(x.dtype), updated.astype(state.dtype)]
+        channels = repeats * head_dim
+        input = x.astype(mx.float32).reshape(batch, heads, head_dim, 1) * delta
+        previous = (decay * state).reshape(batch, groups, channels, state_dim)
+        updated = previous + input.reshape(batch, groups, channels, 1) * b.reshape(batch, groups, 1, state_dim)
+        out = mx.matmul(c.reshape(batch, groups, 1, state_dim), updated.swapaxes(-1, -2)).reshape(x.shape)
+        out = out + x * d.reshape(1, 1, heads, 1)
+        [out.astype(x.dtype), updated.reshape(state.shape).astype(state.dtype)]
       end
+      private_class_method :step_ops
 
       def ssm_update(
         hidden_states, a_log, b, c, d, dt, dt_bias,
