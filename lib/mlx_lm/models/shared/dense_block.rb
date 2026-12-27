@@ -56,7 +56,8 @@ module MlxLm
             generation = GPUTraceCache.key(x)
             eligible = generation && x.ndim == 3 && (mask.nil? || "causal" == mask) &&
               (cache.nil? || (cache.instance_of?(KVCache) && cache.singleton_methods.empty?))
-            decode = eligible && cache && mask.nil? && x.shape_at(1) == 1 && !block.training && !block.frozen?
+            decode = eligible && cache && mask.nil? && x.shape_at(0) == 1 && x.shape_at(1) == 1 &&
+              !block.training && !block.frozen?
             if (plan = block.instance_variable_get(:@_decode_plan))
               return plan.call(x, cache) if decode && plan.current?(block, generation)
 
@@ -106,7 +107,7 @@ module MlxLm
             return unless compatible_group?(gate, up, down, group, bits)
 
             cache_mode = fresh_prompt?(cache, x) ? :prefill : :append if cache
-            if decode && x.shape_at(0) == 1 && (qkv = ProjectionRows.find(q, k, v)) &&
+            if decode && (qkv = ProjectionRows.find(q, k, v)) &&
                 (gate_up = ProjectionRows.find(gate, up))
               rows = [qkv, gate_up]
               cache_mode = :packed

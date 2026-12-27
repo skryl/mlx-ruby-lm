@@ -48,6 +48,38 @@ class ProjectionRowsTest < Minitest::Test
     end
   end
 
+  def test_single_token_plan_is_dropped_when_batch_size_changes
+    [false, true].each do |affine|
+      pair(affine: affine) do |loaded, lazy|
+        layer = loaded.layers.first
+        check_step(loaded, lazy)
+        assert layer.instance_variable_get(:@_decode_plan) if enabled?
+        check_step(loaded, lazy, batch: 2)
+        assert_nil layer.instance_variable_get(:@_decode_plan)
+        check_step(loaded, lazy)
+        assert layer.instance_variable_get(:@_decode_plan) if enabled?
+      end
+    end
+  end
+
+  def test_narrow_mqa_weights_keep_the_original_metal_reduction
+    # A 512-wide input with one 32-wide KV head is exactly at K == 16*N.
+    pair(hidden_size: 512) do |loaded, lazy|
+      layer = loaded.layers.first
+      assert_nil rows(layer.self_attn)
+      assert_nil Shared::ProjectionRows.find(layer.mlp.gate_proj, layer.mlp.up_proj)
+      check_step(loaded, lazy)
+    end
+    pair(hidden_size: 480) do |loaded, lazy|
+      assert rows(loaded.layers.first.self_attn) if enabled?
+      check_step(loaded, lazy)
+    end
+    pair(intermediate_size: 1) do |loaded, lazy|
+      assert_nil rows(loaded.layers.first.self_attn)
+      check_step(loaded, lazy)
+    end
+  end
+
   def test_mutations_replacements_and_sharing_after_warmup
     pair do |loaded, lazy|
       check_step(loaded, lazy)
@@ -152,10 +184,12 @@ class ProjectionRowsTest < Minitest::Test
 
   private
 
-  def pair(family = "llama", dtype: MX.float32, affine: false, seed: 22, bias: false)
+  def pair(family = "llama", dtype: MX.float32, affine: false, seed: 22, bias: false,
+           hidden_size: 64, intermediate_size: 128)
     config = {
-      "model_type" => family, "hidden_size" => 64, "num_hidden_layers" => 2, "intermediate_size" => 128,
-      "num_attention_heads" => 2, "num_key_value_heads" => 1, "head_dim" => 32,
+      "model_type" => family, "hidden_size" => hidden_size, "num_hidden_layers" => 2,
+      "intermediate_size" => intermediate_size,
+      "num_attention_heads" => hidden_size / 32, "num_key_value_heads" => 1, "head_dim" => 32,
       "vocab_size" => 128, "rms_norm_eps" => 1e-5, "tie_word_embeddings" => true,
     }
     config["attention_bias"] = true if bias
@@ -182,9 +216,9 @@ class ProjectionRowsTest < Minitest::Test
     MX.respond_to?(:capture_guard) && Shared::GPUTraceCache.key(MX.ones([1], MX.float32))
   end
 
-  def check_step(loaded, lazy)
+  def check_step(loaded, lazy, batch: 1)
     result = [loaded, lazy].map do |model|
-      model.call(MX.array([[3]], dtype: MX.int32), cache: MlxLm::Cache.make_prompt_cache(model))
+      model.call(MX.array([[3]] * batch, dtype: MX.int32), cache: MlxLm::Cache.make_prompt_cache(model))
     end
     assert_close(*result)
   end

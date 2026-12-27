@@ -73,6 +73,13 @@ module MlxLm
                 tensor = layer.state[field]
                 return unless tensor && tensor.equal?(weights["#{prefix}.#{name}.#{field}"])
                 return unless MX.compile_key(tensor) && !tensor.frozen? && tensor.ndim == 2
+                # Metal uses a dot product for one output and splits the
+                # GEMV reduction for narrow outputs. Joining rows would
+                # change the order of floating-point additions.
+                if klass == MLX::NN::Linear
+                  n, k = tensor.shape
+                  return if n == 1 || (k > 64 && k >= 16 * n)
+                end
 
                 tensor
               end
