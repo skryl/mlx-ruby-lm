@@ -56,7 +56,7 @@ General Jinja templates require [Python and Jinja2](installation.md#optional-too
 | Use the library or a shell | [Ruby API](ruby-apis.md) · [Command line](cli.md) |
 | Control sampling, batching, stopping or prompt reuse | [Generation and sampling](generation-sampling.md) · [Cache](cache.md) |
 | Serve text completions or chat | [HTTP server](server.md) |
-| Compare Ruby and Python inference | [Results for all 130 architectures and three checkpoints](../README.md#performance) · [Run the benchmarks](architecture-benchmarks.md) |
+| Compare Ruby and Python inference | [Results for all 130 architectures and three checkpoints](performance.md) · [Run the benchmarks](architecture-benchmarks.md) |
 | Reduce memory use, convert weights or time one model | [Quantization](quantization.md) · [Evaluation and conversion](evaluation-conversion.md) |
 | Train, load or merge an adapter | [LoRA and DoRA](lora.md) |
 | Develop a model or compare exported logits | [Model internals and ONNX Runtime](model-internals.md) |

@@ -1,6 +1,6 @@
 # Compare model forward passes with Python
 
-[Full performance comparison](../README.md#performance) · [Model internals](model-internals.md) · [Architecture keys](models.md#architecture-keys)
+[Full performance comparison](performance.md) · [Model internals](model-internals.md) · [Architecture keys](models.md#architecture-keys)
 
 The [architecture benchmark](../benchmark/architectures.rb) compares Ruby and
 Python on the same small, seeded text models. It measures a complete forward
@@ -131,9 +131,9 @@ a nonzero exit. Completed rows remain in the report. The runner withholds
 the aggregate if any requested model is missing or failed. Compare only
 matching workloads, devices and settings.
 
-## Check the README results
+## Verify the performance results
 
-The [README tables](../README.md#performance) round the results for display.
+The [performance tables](performance.md) round the results for display.
 The CSV files preserve the measurements for each device. `branch` refers to
 the optimized source and `published` to the 0.33.0 gems. Each has its own
 paired Python measurements on the same runner.

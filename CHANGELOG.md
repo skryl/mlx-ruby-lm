@@ -15,7 +15,7 @@ The native MLX version remains 0.33.0.
   before loading the model to try it for long runs with stable shapes.
 - Add paired Ruby and Python benchmarks for CPU and Metal, including
   generation with three trained checkpoints. See the
-  [complete comparison](README.md#performance) for setup costs, per-model
+  [complete comparison](docs/performance.md) for setup costs, per-model
   results and measurements against the 0.33.0 gems.
 
 ## 0.33.0
