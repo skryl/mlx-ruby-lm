@@ -86,6 +86,35 @@ class BitlinearQuantizationTest < Minitest::Test
     assert_arrays_close(expected.tolist, actual.tolist, atol: 1e-6, msg: "inverted scale mismatch")
   end
 
+  def test_bitlinear_inference_handles_tail_columns_and_preserves_gradients
+    # Two SIMD tiles plus a partial tile and an incomplete output band.
+    width = 67
+    weights = Array.new(7) { |i| Array.new(width) { |j| (i * 2 + j) % 3 - 1 } }
+    values = @mx.arange(0, 6 * width, 1, @mx.float32).reshape(2, 3, width)
+    [false, true].product([@mx.float32, @mx.float16, @mx.bfloat16]).each do |invert, dtype|
+      x = ((values % 11 - 5) / 8).astype(dtype)
+      dense = @mx.array(weights, dtype: dtype)
+      layer = MlxLm::Models::BitLinear.new(width, 7, bias: false, invert_weight_scales: invert)
+      layer.weight = @mx.array(pack_ternary_weights(weights), dtype: @mx.uint8)
+      layer.weight_scale = @mx.array([2.0], dtype: x.dtype)
+      reference = ->(input) { @mx.matmul(input, dense.T) * (invert ? 0.5 : 2.0) }
+      expected = reference.call(x)
+      train = layer.call(x)
+      layer.eval
+      if @mx.default_device.type == :gpu && @mx.metal_is_available && x.respond_to?(:tracer?)
+        assert layer.send(:metal_inference?, x, layer.weight, layer.weight_scale)
+      end
+      [train, layer.call(x)].each do |actual|
+        assert_equal expected.shape, actual.shape
+        assert_equal x.dtype, actual.dtype
+        assert_operator (actual - expected).abs.max.item, :<, 1e-5
+      end
+      dx = @mx.grad(->(input) { layer.call(input).sum }).call(x)
+      expected_dx = @mx.grad(->(input) { reference.call(input).sum }).call(x)
+      assert_operator (dx - expected_dx).abs.max.item, :<, 1e-5
+    end
+  end
+
   def test_bitnet_quantize_replaces_linear_layers_with_skip_list_support
     model = BitlinearQuantizationModel.new
     converted = MlxLm::Models.bitnet_quantize(

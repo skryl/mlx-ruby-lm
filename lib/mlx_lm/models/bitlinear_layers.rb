@@ -28,20 +28,74 @@ module MlxLm
       end
 
       def execute_matmul_kernel(x, packed_weights)
-        input_dims = x.shape[-1]
+        shape = x.shape
+        input_dims = shape[-1]
         unless input_dims == @in_features
           raise ArgumentError, "Expected input features #{@in_features}, got #{input_dims}"
+        end
+
+        scale = weight_scale
+        if metal_inference?(x, packed_weights, scale)
+          rows = (@out_features + 3) / 4
+          shape[-1] = @out_features
+          return BitLinear.metal_kernel.call(
+            inputs: [x, packed_weights, scale], output_shapes: [shape], output_dtypes: [x.dtype],
+            grid: [32, (x.size / @in_features) * rows, 1], threadgroup: [32, 1, 1],
+            template: [["T", x.dtype], ["InDim", @in_features], ["OutDim", @out_features],
+                       ["PackedRows", rows], ["InvertScale", invert_weight_scales]]
+          ).first
         end
 
         ternary_weight = unpack_packed_weights(packed_weights, x.dtype)
         out = MLX::Core.matmul(x, ternary_weight.T)
 
-        scale = weight_scale.astype(x.dtype)
+        scale = scale.astype(x.dtype)
         scale = MLX::Core.divide(1.0, scale) if invert_weight_scales
         MLX::Core.multiply(out, scale)
       end
 
+      # One SIMD group computes four output bands from a single packed row.
+      # Each lane reads one column at a time, including a partial final tile.
+      def self.metal_kernel
+        @metal_kernel ||= MLX::Core::Fast.metal_kernel(
+          name: "bitlinear_packed", input_names: %w[X W Scale], output_names: %w[Y],
+          source: <<~METAL
+            uint lane = thread_position_in_grid.x;
+            uint token = thread_position_in_grid.y / PackedRows;
+            uint row = thread_position_in_grid.y % PackedRows;
+            float sums[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            for (uint i = lane; i < InDim; i += 32) {
+              float value = float(X[size_t(token) * InDim + i]);
+              uint bits = uint(W[size_t(row) * InDim + i]);
+              for (uint band = 0; band < 4; ++band) {
+                sums[band] += value * (float(bits & 3u) - 1.0f);
+                bits >>= 2;
+              }
+            }
+            float scale = InvertScale ? 1.0f / float(Scale[0]) : float(Scale[0]);
+            for (uint band = 0; band < 4; ++band) {
+              float value = simd_sum(sums[band]);
+              uint column = row + band * PackedRows;
+              if (lane == 0 && column < OutDim) {
+                Y[size_t(token) * OutDim + column] = T(value * scale);
+              }
+            }
+          METAL
+        )
+      end
+
       private
+
+      # Keep MLX's differentiable graph for training, transforms and export.
+      def metal_inference?(x, packed, scale)
+        mx = MLX::Core
+        !training && mx.metal_is_available && mx.default_device.type == :gpu &&
+          x.respond_to?(:tracer?) && !x.tracer? && !packed.tracer? && !scale.tracer? &&
+          x.size.positive? && @out_features.positive? &&
+          packed.dtype == mx.uint8 && packed.shape == [(@out_features + 3) / 4, @in_features] &&
+          scale.size == 1 && scale.ndim <= 1 && scale.dtype == x.dtype &&
+          [mx.float32, mx.float16, mx.bfloat16].include?(x.dtype)
+      end
 
       def unpack_packed_weights(packed_weights, dtype)
         mx = MLX::Core
