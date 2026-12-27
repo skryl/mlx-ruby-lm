@@ -2,32 +2,32 @@
 [ONNX] Klear: PASS — 377/377 nodes, 66714 bytes
 [ONNX] afm7: PASS — 545/545 nodes (100.0%) — missing: none
 [ONNX] afm7: PASS — 545/545 nodes, 88965 bytes
-[ONNX] afmoe: PASS — 365/365 nodes (100.0%) — missing: none
-[ONNX] afmoe: PASS — 365/365 nodes, 167726 bytes
+[ONNX] afmoe: PASS — 362/362 nodes (100.0%) — missing: none
+[ONNX] afmoe: PASS — 362/362 nodes, 168101 bytes
 [ONNX] apertus1p5: PASS — 369/369 nodes (100.0%) — missing: none
 [ONNX] apertus1p5: PASS — 369/369 nodes, 51298 bytes
 [ONNX] apertus: PASS — 340/340 nodes (100.0%) — missing: none
 [ONNX] apertus: PASS — 340/340 nodes, 47560 bytes
 [ONNX] baichuan_m1: PASS — 318/318 nodes (100.0%) — missing: none
 [ONNX] baichuan_m1: PASS — 318/318 nodes, 137417 bytes
-[ONNX] bailing_hybrid: PASS — 434/434 nodes (100.0%) — missing: none
-[ONNX] bailing_hybrid: PASS — 434/434 nodes, 79986 bytes
-[ONNX] bailing_moe: PASS — 353/353 nodes (100.0%) — missing: none
-[ONNX] bailing_moe: PASS — 353/353 nodes, 158743 bytes
-[ONNX] bailing_moe_linear: PASS — 916/916 nodes (100.0%) — missing: none
-[ONNX] bailing_moe_linear: PASS — 916/916 nodes, 182286 bytes
+[ONNX] bailing_hybrid: PASS — 407/407 nodes (100.0%) — missing: none
+[ONNX] bailing_hybrid: PASS — 407/407 nodes, 77456 bytes
+[ONNX] bailing_moe: PASS — 348/348 nodes (100.0%) — missing: none
+[ONNX] bailing_moe: PASS — 348/348 nodes, 158965 bytes
+[ONNX] bailing_moe_linear: PASS — 868/868 nodes (100.0%) — missing: none
+[ONNX] bailing_moe_linear: PASS — 868/868 nodes, 177784 bytes
 [ONNX] bailing_moe_v3: PASS — 447/447 nodes (100.0%) — missing: none
 [ONNX] bailing_moe_v3: PASS — 447/447 nodes, 79848 bytes
-[ONNX] bitnet: PASS — 571/571 nodes (100.0%) — missing: none
-[ONNX] bitnet: PASS — 571/571 nodes, 96393 bytes
+[ONNX] bitnet: PASS — 464/464 nodes (100.0%) — missing: none
+[ONNX] bitnet: PASS — 464/464 nodes, 94043 bytes
 [ONNX] cohere2: PASS — 272/272 nodes (100.0%) — missing: none
 [ONNX] cohere2: PASS — 272/272 nodes, 384355 bytes
 [ONNX] cohere: PASS — 272/272 nodes (100.0%) — missing: none
 [ONNX] cohere: PASS — 272/272 nodes, 384355 bytes
-[ONNX] dbrx: PASS — 391/391 nodes (100.0%) — missing: none
-[ONNX] dbrx: PASS — 391/391 nodes, 96188 bytes
-[ONNX] deepseek: PASS — 299/299 nodes (100.0%) — missing: none
-[ONNX] deepseek: PASS — 299/299 nodes, 473626 bytes
+[ONNX] dbrx: PASS — 385/385 nodes (100.0%) — missing: none
+[ONNX] dbrx: PASS — 385/385 nodes, 96897 bytes
+[ONNX] deepseek: PASS — 296/296 nodes (100.0%) — missing: none
+[ONNX] deepseek: PASS — 296/296 nodes, 474066 bytes
 [ONNX] deepseek_v2: PASS — 402/402 nodes (100.0%) — missing: none
 [ONNX] deepseek_v2: PASS — 402/402 nodes, 74831 bytes
 [ONNX] deepseek_v32: PASS — 383/383 nodes (100.0%) — missing: none
@@ -46,26 +46,26 @@
 [ONNX] exaone4: PASS — 304/304 nodes, 354294 bytes
 [ONNX] exaone: PASS — 266/266 nodes (100.0%) — missing: none
 [ONNX] exaone: PASS — 266/266 nodes, 383943 bytes
-[ONNX] exaone_moe: PASS — 319/319 nodes (100.0%) — missing: none
-[ONNX] exaone_moe: PASS — 319/319 nodes, 155745 bytes
-[ONNX] falcon_h1: PASS — 705/705 nodes (100.0%) — missing: none
-[ONNX] falcon_h1: PASS — 705/705 nodes, 152952 bytes
+[ONNX] exaone_moe: PASS — 314/314 nodes (100.0%) — missing: none
+[ONNX] exaone_moe: PASS — 314/314 nodes, 155956 bytes
+[ONNX] falcon_h1: PASS — 702/702 nodes (100.0%) — missing: none
+[ONNX] falcon_h1: PASS — 702/702 nodes, 152619 bytes
 [ONNX] flint: PASS — 314/314 nodes (100.0%) — missing: none
 [ONNX] flint: PASS — 314/314 nodes, 64430 bytes
-[ONNX] gear: PASS — 520/520 nodes (100.0%) — missing: none
-[ONNX] gear: PASS — 520/520 nodes, 73218 bytes
-[ONNX] gemma2: PASS — 331/331 nodes (100.0%) — missing: none
-[ONNX] gemma2: PASS — 331/331 nodes, 388206 bytes
-[ONNX] gemma3: PASS — 374/374 nodes (100.0%) — missing: none
-[ONNX] gemma3: PASS — 374/374 nodes, 425776 bytes
-[ONNX] gemma3_text: PASS — 374/374 nodes (100.0%) — missing: none
-[ONNX] gemma3_text: PASS — 374/374 nodes, 425776 bytes
-[ONNX] gemma3n: PASS — 1344/1344 nodes (100.0%) — missing: none
-[ONNX] gemma3n: PASS — 1344/1344 nodes, 169459 bytes
-[ONNX] gemma4: PASS — 523/523 nodes (100.0%) — missing: none
-[ONNX] gemma4: PASS — 523/523 nodes, 128557 bytes
-[ONNX] gemma4_text: PASS — 806/806 nodes (100.0%) — missing: none
-[ONNX] gemma4_text: PASS — 806/806 nodes, 131720 bytes
+[ONNX] gear: PASS — 538/538 nodes (100.0%) — missing: none
+[ONNX] gear: PASS — 538/538 nodes, 73864 bytes
+[ONNX] gemma2: PASS — 345/345 nodes (100.0%) — missing: none
+[ONNX] gemma2: PASS — 345/345 nodes, 388872 bytes
+[ONNX] gemma3: PASS — 388/388 nodes (100.0%) — missing: none
+[ONNX] gemma3: PASS — 388/388 nodes, 426442 bytes
+[ONNX] gemma3_text: PASS — 388/388 nodes (100.0%) — missing: none
+[ONNX] gemma3_text: PASS — 388/388 nodes, 426442 bytes
+[ONNX] gemma3n: PASS — 1398/1398 nodes (100.0%) — missing: none
+[ONNX] gemma3n: PASS — 1398/1398 nodes, 171964 bytes
+[ONNX] gemma4: PASS — 551/551 nodes (100.0%) — missing: none
+[ONNX] gemma4: PASS — 551/551 nodes, 129893 bytes
+[ONNX] gemma4_text: PASS — 860/860 nodes (100.0%) — missing: none
+[ONNX] gemma4_text: PASS — 860/860 nodes, 134114 bytes
 [ONNX] gemma: PASS — 283/283 nodes (100.0%) — missing: none
 [ONNX] gemma: PASS — 283/283 nodes, 384962 bytes
 [ONNX] glm4: PASS — 318/318 nodes (100.0%) — missing: none
@@ -78,36 +78,36 @@
 [ONNX] glm: PASS — 274/274 nodes, 385113 bytes
 [ONNX] glm_moe_dsa: PASS — 377/377 nodes (100.0%) — missing: none
 [ONNX] glm_moe_dsa: PASS — 377/377 nodes, 70002 bytes
-[ONNX] gpt2: PASS — 214/214 nodes (100.0%) — missing: none
-[ONNX] gpt2: PASS — 214/214 nodes, 516785 bytes
+[ONNX] gpt2: PASS — 228/228 nodes (100.0%) — missing: none
+[ONNX] gpt2: PASS — 228/228 nodes, 517447 bytes
 [ONNX] gpt_bigcode: PASS — 210/210 nodes (100.0%) — missing: none
 [ONNX] gpt_bigcode: PASS — 210/210 nodes, 348177 bytes
-[ONNX] gpt_neox: PASS — 281/281 nodes (100.0%) — missing: none
-[ONNX] gpt_neox: PASS — 281/281 nodes, 491017 bytes
+[ONNX] gpt_neox: PASS — 295/295 nodes (100.0%) — missing: none
+[ONNX] gpt_neox: PASS — 295/295 nodes, 491683 bytes
 [ONNX] gpt_oss: PASS — 366/366 nodes (100.0%) — missing: none
 [ONNX] gpt_oss: PASS — 366/366 nodes, 106126 bytes
-[ONNX] gptj: PASS — 300/300 nodes (100.0%) — missing: none
-[ONNX] gptj: PASS — 300/300 nodes, 56397 bytes
+[ONNX] gptj: PASS — 314/314 nodes (100.0%) — missing: none
+[ONNX] gptj: PASS — 314/314 nodes, 57063 bytes
 [ONNX] granite: PASS — 301/301 nodes (100.0%) — missing: none
 [ONNX] granite: PASS — 301/301 nodes, 48126 bytes
 [ONNX] granitemoe: PASS — 331/331 nodes (100.0%) — missing: none
 [ONNX] granitemoe: PASS — 331/331 nodes, 98671 bytes
-[ONNX] granitemoehybrid: PASS — 351/351 nodes (100.0%) — missing: none
-[ONNX] granitemoehybrid: PASS — 351/351 nodes, 107400 bytes
+[ONNX] granitemoehybrid: PASS — 350/350 nodes (100.0%) — missing: none
+[ONNX] granitemoehybrid: PASS — 350/350 nodes, 107293 bytes
 [ONNX] helium: PASS — 278/278 nodes (100.0%) — missing: none
 [ONNX] helium: PASS — 278/278 nodes, 385331 bytes
-[ONNX] hunyuan: PASS — 299/299 nodes (100.0%) — missing: none
-[ONNX] hunyuan: PASS — 299/299 nodes, 397168 bytes
+[ONNX] hunyuan: PASS — 294/294 nodes (100.0%) — missing: none
+[ONNX] hunyuan: PASS — 294/294 nodes, 398183 bytes
 [ONNX] hunyuan_v1_dense: PASS — 300/300 nodes (100.0%) — missing: none
 [ONNX] hunyuan_v1_dense: PASS — 300/300 nodes, 387238 bytes
 [ONNX] internlm2: PASS — 290/290 nodes (100.0%) — missing: none
-[ONNX] internlm2: PASS — 290/290 nodes, 50743 bytes
+[ONNX] internlm2: PASS — 290/290 nodes, 50639 bytes
 [ONNX] internlm3: PASS — 304/304 nodes (100.0%) — missing: none
 [ONNX] internlm3: PASS — 304/304 nodes, 50969 bytes
 [ONNX] iquestloopcoder: PASS — 577/577 nodes (100.0%) — missing: none
 [ONNX] iquestloopcoder: PASS — 577/577 nodes, 156475 bytes
-[ONNX] jamba: PASS — 520/520 nodes (100.0%) — missing: none
-[ONNX] jamba: PASS — 520/520 nodes, 118671 bytes
+[ONNX] jamba: PASS — 357/357 nodes (100.0%) — missing: none
+[ONNX] jamba: PASS — 357/357 nodes, 102537 bytes
 [ONNX] kimi_k25: PASS — 383/383 nodes (100.0%) — missing: none
 [ONNX] kimi_k25: PASS — 383/383 nodes, 71216 bytes
 [ONNX] kimi_k3: PASS — 941/941 nodes (100.0%) — missing: none
@@ -128,8 +128,8 @@
 [ONNX] lfm3: PASS — 444/444 nodes, 66867 bytes
 [ONNX] lille-130m: PASS — 280/280 nodes (100.0%) — missing: none
 [ONNX] lille-130m: PASS — 280/280 nodes, 871549 bytes
-[ONNX] llama4: PASS — 620/620 nodes (100.0%) — missing: none
-[ONNX] llama4: PASS — 620/620 nodes, 323749 bytes
+[ONNX] llama4: PASS — 615/615 nodes (100.0%) — missing: none
+[ONNX] llama4: PASS — 615/615 nodes, 324764 bytes
 [ONNX] llama4_text: PASS — 270/270 nodes (100.0%) — missing: none
 [ONNX] llama4_text: PASS — 270/270 nodes, 103457 bytes
 [ONNX] llama: PASS — 266/266 nodes (100.0%) — missing: none
@@ -138,10 +138,10 @@
 [ONNX] longcat_flash: PASS — 742/742 nodes, 137664 bytes
 [ONNX] longcat_flash_ngram: PASS — 814/814 nodes (100.0%) — missing: none
 [ONNX] longcat_flash_ngram: PASS — 814/814 nodes, 164396 bytes
-[ONNX] mamba2: PASS — 215/215 nodes (100.0%) — missing: none
-[ONNX] mamba2: PASS — 215/215 nodes, 102661 bytes
-[ONNX] mamba: PASS — 356/356 nodes (100.0%) — missing: none
-[ONNX] mamba: PASS — 356/356 nodes, 58708 bytes
+[ONNX] mamba2: PASS — 213/213 nodes (100.0%) — missing: none
+[ONNX] mamba2: PASS — 213/213 nodes, 102443 bytes
+[ONNX] mamba: PASS — 197/197 nodes (100.0%) — missing: none
+[ONNX] mamba: PASS — 197/197 nodes, 41985 bytes
 [ONNX] mellum: PASS — 361/361 nodes (100.0%) — missing: none
 [ONNX] mellum: PASS — 361/361 nodes, 69701 bytes
 [ONNX] mimo: PASS — 272/272 nodes (100.0%) — missing: none
@@ -171,13 +171,13 @@
 [ONNX] nanbeige: PASS — 522/522 nodes (100.0%) — missing: none
 [ONNX] nanbeige: PASS — 522/522 nodes, 66740 bytes
 [ONNX] nanochat: PASS — 288/288 nodes (100.0%) — missing: none
-[ONNX] nanochat: PASS — 288/288 nodes, 351517 bytes
+[ONNX] nanochat: PASS — 288/288 nodes, 351519 bytes
 [ONNX] nemotron-nas: PASS — 165/165 nodes (100.0%) — missing: none
 [ONNX] nemotron-nas: PASS — 165/165 nodes, 142068 bytes
 [ONNX] nemotron: PASS — 299/299 nodes (100.0%) — missing: none
 [ONNX] nemotron: PASS — 299/299 nodes, 356241 bytes
-[ONNX] nemotron_h: PASS — 288/288 nodes (100.0%) — missing: none
-[ONNX] nemotron_h: PASS — 288/288 nodes, 73379 bytes
+[ONNX] nemotron_h: PASS — 287/287 nodes (100.0%) — missing: none
+[ONNX] nemotron_h: PASS — 287/287 nodes, 73272 bytes
 [ONNX] olmo2: PASS — 315/315 nodes (100.0%) — missing: none
 [ONNX] olmo2: PASS — 315/315 nodes, 107242 bytes
 [ONNX] olmo3: PASS — 606/606 nodes (100.0%) — missing: none
@@ -192,18 +192,18 @@
 [ONNX] openelm: PASS — 296/296 nodes, 256549 bytes
 [ONNX] phi3: PASS — 252/252 nodes (100.0%) — missing: none
 [ONNX] phi3: PASS — 252/252 nodes, 383058 bytes
-[ONNX] phi3small: PASS — 391/391 nodes (100.0%) — missing: none
-[ONNX] phi3small: PASS — 391/391 nodes, 130292 bytes
-[ONNX] phi: PASS — 290/290 nodes (100.0%) — missing: none
-[ONNX] phi: PASS — 290/290 nodes, 359473 bytes
+[ONNX] phi3small: PASS — 332/332 nodes (100.0%) — missing: none
+[ONNX] phi3small: PASS — 332/332 nodes, 119991 bytes
+[ONNX] phi: PASS — 304/304 nodes (100.0%) — missing: none
+[ONNX] phi: PASS — 304/304 nodes, 360139 bytes
 [ONNX] phimoe: PASS — 396/396 nodes (100.0%) — missing: none
 [ONNX] phimoe: PASS — 396/396 nodes, 101559 bytes
-[ONNX] phixtral: PASS — 325/325 nodes (100.0%) — missing: none
-[ONNX] phixtral: PASS — 325/325 nodes, 768344 bytes
+[ONNX] phixtral: PASS — 334/334 nodes (100.0%) — missing: none
+[ONNX] phixtral: PASS — 334/334 nodes, 770057 bytes
 [ONNX] pixtral: PASS — 278/278 nodes (100.0%) — missing: none
 [ONNX] pixtral: PASS — 278/278 nodes, 385401 bytes
-[ONNX] plamo2: PASS — 528/528 nodes (100.0%) — missing: none
-[ONNX] plamo2: PASS — 528/528 nodes, 118453 bytes
+[ONNX] plamo2: PASS — 520/520 nodes (100.0%) — missing: none
+[ONNX] plamo2: PASS — 520/520 nodes, 117463 bytes
 [ONNX] plamo3: PASS — 358/358 nodes (100.0%) — missing: none
 [ONNX] plamo3: PASS — 358/358 nodes, 50747 bytes
 [ONNX] plamo: PASS — 258/258 nodes (100.0%) — missing: none
@@ -212,8 +212,8 @@
 [ONNX] prism_hadamard_qwen35: PASS — 467/467 nodes, 3132343 bytes
 [ONNX] qwen2: PASS — 272/272 nodes (100.0%) — missing: none
 [ONNX] qwen2: PASS — 272/272 nodes, 386419 bytes
-[ONNX] qwen2_moe: PASS — 361/361 nodes (100.0%) — missing: none
-[ONNX] qwen2_moe: PASS — 361/361 nodes, 212563 bytes
+[ONNX] qwen2_moe: PASS — 356/356 nodes (100.0%) — missing: none
+[ONNX] qwen2_moe: PASS — 356/356 nodes, 213578 bytes
 [ONNX] qwen2_vl: PASS — 284/284 nodes (100.0%) — missing: none
 [ONNX] qwen2_vl: PASS — 284/284 nodes, 47564 bytes
 [ONNX] qwen3: PASS — 304/304 nodes (100.0%) — missing: none
@@ -231,13 +231,13 @@
 [ONNX] qwen3_vl_moe: PASS — 339/339 nodes (100.0%) — missing: none
 [ONNX] qwen3_vl_moe: PASS — 339/339 nodes, 57568 bytes
 [ONNX] qwen4_exp: PASS — 718/718 nodes (100.0%) — missing: none
-[ONNX] qwen4_exp: PASS — 718/718 nodes, 158932 bytes
+[ONNX] qwen4_exp: PASS — 718/718 nodes, 158892 bytes
 [ONNX] qwen: PASS — 258/258 nodes (100.0%) — missing: none
 [ONNX] qwen: PASS — 258/258 nodes, 106065 bytes
-[ONNX] recurrent_gemma: PASS — 455/455 nodes (100.0%) — missing: none
-[ONNX] recurrent_gemma: PASS — 455/455 nodes, 147952 bytes
-[ONNX] rwkv7: PASS — 553/553 nodes (100.0%) — missing: none
-[ONNX] rwkv7: PASS — 553/553 nodes, 367291 bytes
+[ONNX] recurrent_gemma: PASS — 431/431 nodes (100.0%) — missing: none
+[ONNX] recurrent_gemma: PASS — 431/431 nodes, 141355 bytes
+[ONNX] rwkv7: PASS — 464/464 nodes (100.0%) — missing: none
+[ONNX] rwkv7: PASS — 464/464 nodes, 347658 bytes
 [ONNX] seed_oss: PASS — 266/266 nodes (100.0%) — missing: none
 [ONNX] seed_oss: PASS — 266/266 nodes, 383943 bytes
 [ONNX] smollm3: PASS — 266/266 nodes (100.0%) — missing: none
@@ -258,4 +258,4 @@
 [ONNX] telechat3: PASS — 266/266 nodes, 383943 bytes
 [ONNX] youtu_llm: PASS — 342/342 nodes (100.0%) — missing: none
 [ONNX] youtu_llm: PASS — 342/342 nodes, 8304681 bytes
-793 runs, 294406 assertions, 0 failures, 0 errors, 0 skips
+871 runs, 296079 assertions, 0 failures, 0 errors, 0 skips
