@@ -217,9 +217,15 @@ module MlxLm
 
           mx = MLX::Core
           batch, length, = x.shape
-          q = mx.reshape(linear(x, a), [batch, length, @heads, @head_dim])
-          k = mx.reshape(linear(x, b), [batch, length, @kv_heads, @head_dim])
-          v = mx.reshape(linear(x, c), [batch, length, @kv_heads, @head_dim])
+          if b
+            q, k, v = linear(x, a), linear(x, b), linear(x, c)
+          else
+            ends = [@heads * @head_dim, (@heads + @kv_heads) * @head_dim]
+            q, k, v = mx.split(linear(x, a), ends, -1)
+          end
+          q = mx.reshape(q, [batch, length, @heads, @head_dim])
+          k = mx.reshape(k, [batch, length, @kv_heads, @head_dim])
+          v = mx.reshape(v, [batch, length, @kv_heads, @head_dim])
           q = mx.rms_norm(q, q_weight, @eps) if @eps
           k = mx.rms_norm(k, k_weight, @eps) if @eps
           q = mx.transpose(q, HEAD_AXES)
@@ -242,7 +248,12 @@ module MlxLm
         end
 
         def gated(x, gate, up, down)
-          linear(MLX::NN.silu(linear(x, gate)) * linear(x, up), down)
+          if up
+            linear(MLX::NN.silu(linear(x, gate)) * linear(x, up), down)
+          else
+            left, right = MLX::Core.split(linear(x, gate), 2, -1)
+            linear(MLX::NN.silu(left) * right, down)
+          end
         end
 
         def linear(x, params)

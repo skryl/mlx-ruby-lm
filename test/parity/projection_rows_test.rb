@@ -1,0 +1,193 @@
+# frozen_string_literal: true
+
+require "tmpdir"
+require_relative "../test_helper"
+require_relative "../../lib/mlx_lm/tuner/lora"
+
+class ProjectionRowsTest < Minitest::Test
+  MX = MLX::Core
+  Shared = MlxLm::Models::Shared
+
+  def test_dense_and_affine_files_retain_individual_parameter_layout_and_live_decode
+    [["llama", MX.bfloat16, false], ["llama", MX.float16, true], ["qwen3", MX.bfloat16, true]].each do |family, dtype, affine|
+      pair(family, dtype: dtype, affine: affine) do |loaded, lazy|
+        attention = loaded.layers.first.self_attn
+        reference = lazy.layers.first.self_attn
+        assert_nil rows(reference)
+        if enabled?(attention)
+          assert_equal affine ? 3 : 1, rows(attention).params.size
+        else
+          assert_nil rows(attention)
+        end
+        expected = MLX::Utils.tree_flatten(lazy.parameters).to_h
+        actual = MLX::Utils.tree_flatten(loaded.parameters).to_h
+        assert_equal expected.keys.sort, actual.keys.sort
+        expected.each do |name, value|
+          assert_equal value.dtype, actual.fetch(name).dtype
+          assert MX.array_equal(value, actual.fetch(name)), name
+        end
+
+        caches = [loaded, lazy].map { |model| MlxLm::Cache.make_prompt_cache(model) }
+        [[1, 2, 3], [4], [5]].each do |tokens|
+          x = MX.array([tokens], dtype: MX.int32)
+          assert_close lazy.call(x, cache: caches.last), loaded.call(x, cache: caches.first)
+          caches.first.zip(caches.last) do |a, b|
+            assert_equal a.offset, b.offset
+            assert_close b.keys, a.keys
+            assert_close b.values, a.values
+          end
+        end
+        if enabled?(attention)
+          first_plan = loaded.layers.first.instance_variable_get(:@_decode_plan)
+          assert first_plan.instance_variable_get(:@graph).instance_variable_get(:@packed)
+        end
+      end
+    end
+  end
+
+  def test_mutations_replacements_and_sharing_after_warmup
+    pair do |loaded, lazy|
+      check_step(loaded, lazy)
+      [loaded, lazy].each do |model|
+        attention = model.layers.first.self_attn
+        attention.k_proj.weight[:ellipsis] = MX.zeros_like(attention.k_proj.weight)
+      end
+      check_step(loaded, lazy)
+      assert_nil rows(loaded.layers.first.self_attn)
+      [loaded, lazy].each do |model|
+        mlp = model.layers.first.mlp
+        mlp.up_proj.weight = mlp.gate_proj.weight
+      end
+      check_step(loaded, lazy)
+      assert_same loaded.layers.first.mlp.gate_proj.weight, loaded.layers.first.mlp.up_proj.weight
+    end
+
+    pair("qwen3", affine: true) do |loaded, lazy|
+      check_step(loaded, lazy)
+      [loaded, lazy].each do |model|
+        layer = model.layers.first
+        layer.mlp.gate_proj.scales[:ellipsis] = layer.mlp.gate_proj.scales * 0.25
+      end
+      check_step(loaded, lazy)
+      mlp = loaded.layers.first.mlp
+      assert_nil Shared::ProjectionRows.find(mlp.gate_proj, mlp.up_proj)
+      [loaded, lazy].each do |model|
+        attention = model.layers.first.self_attn
+        attention.v_proj.biases = attention.v_proj.biases + 0.1
+      end
+      check_step(loaded, lazy)
+      assert_nil rows(loaded.layers.first.self_attn)
+    end
+  end
+
+  def test_additive_bias_and_shared_checkpoint_tensors_are_not_packed
+    pair(bias: true) do |loaded, lazy|
+      assert_nil rows(loaded.layers.first.self_attn)
+      check_step(loaded, lazy)
+    end
+    pair do |loaded, lazy|
+      check_step(loaded, lazy)
+      [loaded, lazy].each do |model|
+        attention = model.layers.first.self_attn
+        [attention.q_proj, attention.k_proj, attention.v_proj].each do |projection|
+          projection.bias = MX.ones([projection.weight.shape[0]]) * 0.25
+        end
+      end
+      check_step(loaded, lazy)
+      assert_nil rows(loaded.layers.first.self_attn)
+    end
+    pair do |_, lazy|
+      attention = lazy.layers.first.self_attn
+      attention.v_proj.weight = attention.k_proj.weight
+      weights = MLX::Utils.tree_flatten(lazy.parameters).to_h
+      Shared::ProjectionRows.prepare(lazy, weights)
+      assert_nil rows(attention)
+      assert_same attention.v_proj.weight, attention.k_proj.weight
+    end
+  end
+
+  def test_two_models_hot_reload_and_changed_attention
+    pair do |first, lazy|
+      check_step(first, lazy)
+      pair(seed: 42) do |second, other|
+        check_step(second, other)
+        check_step(first, lazy)
+        first.load_weights(MLX::Utils.tree_flatten(other.parameters))
+        check_step(first, other)
+        assert_nil rows(first.layers.first.self_attn)
+        second.layers.first.self_attn = lazy.layers.first.self_attn
+        other.layers.first.self_attn = lazy.layers.first.self_attn
+        check_step(second, other)
+      end
+    end
+  end
+
+  def test_training_gradients_and_adapter_fall_back_to_individual_projections
+    pair do |loaded, lazy|
+      check_step(loaded, lazy)
+      x = MX.ones([1, 1, 64], MX.float32)
+      gradients = [loaded, lazy].map do |model|
+        layer = model.layers.first
+        MX.grad(->(input) { layer.call(input, cache: MlxLm::KVCache.new).sum }).call(x)
+      end
+      assert_close(*gradients)
+      [loaded, lazy].each(&:train)
+      check_step(loaded, lazy)
+      assert_nil loaded.layers.first.instance_variable_get(:@_decode_plan)
+      [loaded, lazy].each do |model|
+        model.eval
+        attention = model.layers.first.self_attn
+        MX.random_seed(71)
+        adapter = MlxLm::Tuner::LoRALinear.from_base(attention.v_proj, r: 2, scale: 1.0)
+        adapter.lora_b = MX.ones_like(adapter.lora_b) * 0.125
+        attention.v_proj = adapter
+      end
+      check_step(loaded, lazy)
+      assert_nil loaded.layers.first.instance_variable_get(:@_decode_plan)
+    end
+  end
+
+  private
+
+  def pair(family = "llama", dtype: MX.float32, affine: false, seed: 22, bias: false)
+    config = {
+      "model_type" => family, "hidden_size" => 64, "num_hidden_layers" => 2, "intermediate_size" => 128,
+      "num_attention_heads" => 2, "num_key_value_heads" => 1, "head_dim" => 32,
+      "vocab_size" => 128, "rms_norm_eps" => 1e-5, "tie_word_embeddings" => true,
+    }
+    config["attention_bias"] = true if bias
+    klass, args = MlxLm::Models.get_classes(config)
+    MX.random_seed(seed)
+    original = klass.new(args.from_dict(config))
+    if affine
+      config["quantization"] = {"bits" => 4, "group_size" => 64}
+      MlxLm::Quantize.quantize_model(original, nil, bits: 4, group_size: 64)
+    end
+    original.set_dtype(dtype)
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "config.json"), JSON.generate(config))
+      original.save_weights(File.join(dir, "model.safetensors"))
+      yield MlxLm::LoadUtils.load_model(dir).first, MlxLm::LoadUtils.load_model(dir, lazy: true).first
+    end
+  end
+
+  def rows(attention)
+    Shared::ProjectionRows.find(attention.q_proj, attention.k_proj, attention.v_proj)
+  end
+
+  def enabled?(attention)
+    MX.respond_to?(:capture_guard) && Shared::GPUTraceCache.key(attention.q_proj.weight)
+  end
+
+  def check_step(loaded, lazy)
+    result = [loaded, lazy].map do |model|
+      model.call(MX.array([[3]], dtype: MX.int32), cache: MlxLm::Cache.make_prompt_cache(model))
+    end
+    assert_close(*result)
+  end
+
+  def assert_close(expected, actual)
+    assert_equal expected.dtype, actual.dtype
+    assert MX.array_equal(expected, actual), -> { "Maximum error #{MX.abs(expected - actual).max.item}" }
+  end
+end

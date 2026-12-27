@@ -71,6 +71,9 @@ module MlxLm
       weights = prepare_quantization(model, config, weights)
       model.eval
       model.load_weights(weights, strict: strict)
+      if !lazy && strict && !get_model_classes && defined?(Models::Shared::ProjectionRows)
+        Models::Shared::ProjectionRows.prepare(model, weights)
+      end
       MLX::Core.eval(*MLX::Utils.tree_flatten(model.parameters).map(&:last)) unless lazy
       [model, config]
     end

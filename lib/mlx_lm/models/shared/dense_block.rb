@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "dense_attention"
+require_relative "projection_rows"
 
 module MlxLm
   module Models
@@ -24,11 +25,12 @@ module MlxLm
             @after = after
           end
 
-          def install(parts, projections)
+          def install(parts, projections, rows)
             return if parts.any?(&:training)
 
             @classes = parts.map(&:class).uniq
             dependencies = parts + parts.map(&:state) + @before + @after
+            rows&.each { |group| dependencies.concat(group.slices) }
             projections.each do |layer|
               dependencies << layer.mode if layer.instance_of?(MLX::NN::QuantizedLinear)
             end
@@ -104,16 +106,21 @@ module MlxLm
             return unless compatible_group?(gate, up, down, group, bits)
 
             cache_mode = fresh_prompt?(cache, x) ? :prefill : :append if cache
+            if decode && x.shape_at(0) == 1 && (qkv = ProjectionRows.find(q, k, v)) &&
+                (gate_up = ProjectionRows.find(gate, up))
+              rows = [qkv, gate_up]
+              cache_mode = :packed
+            end
             rotary = [rotation.dims, rotation.traditional, rotation.base, rotation.scale]
             key = [group, bits, q.state.key?("bias"), attention.n_heads, attention.n_kv_heads, attention.head_dim,
                    eps, rotary, output.state.key?("bias"), attention.scale, cache_mode != :append && !mask.nil?,
                    first.eps, gate.state.key?("bias"), cache_mode]
             graph = TRACES.fetch(generation, key) { new(*key) }
-            if cache_mode == :append
-              before, after = graph.arguments(first, second, q_norm, k_norm, layers)
+            if cache_mode == :append || rows
+              before, after = graph.arguments(first, second, q_norm, k_norm, layers, rows)
               if decode && MLX::Core.respond_to?(:capture_guard) && Inference.original_forward?(block.class)
                 parts = [block, attention, mlp, rotation, first, second, q_norm, k_norm, *layers].compact
-                DecodePlan.new(block, generation, graph, before, after).install(parts, layers)
+                DecodePlan.new(block, generation, graph, before, after).install(parts, layers, rows)
               end
               graph.decode(x, mask, cache, before, after)
             else
@@ -154,21 +161,27 @@ module MlxLm
           @norm_eps = norm_eps
           @mlp_bias = mlp_bias
           @initial = cache_mode == :prefill
-          if cache_mode == :append
+          @packed = cache_mode == :packed
+          if cache_mode == :append || @packed
             @inputs = InputProjections.new(
               @group_size, @bits, @bias, @heads, @kv_heads, @head_dim, @eps, @rotary, norm_eps
             )
           end
         end
 
-        def arguments(first, second, q_norm, k_norm, layers)
+        def arguments(first, second, q_norm, k_norm, layers, rows)
           q, k, v, output, gate, up, down = layers
           before = [first.weight]
-          append_group(before, q, k, v, @bias)
+          rows ? before.concat(rows.first.params) : append_group(before, q, k, v, @bias)
           before.push(q_norm.weight, k_norm.weight) if @eps
           after = [second.weight]
           append_projection(after, output, @output_bias)
-          append_group(after, gate, up, down, @mlp_bias)
+          if rows
+            after.concat(rows.last.params)
+            append_projection(after, down, @mlp_bias)
+          else
+            append_group(after, gate, up, down, @mlp_bias)
+          end
           [before, after]
         end
 
@@ -194,7 +207,11 @@ module MlxLm
 
         def trace(x, input, second, *params)
           width = stride(@mlp_bias)
-          gate, up, down = params.pop(3 * width).each_slice(width).to_a
+          if @packed
+            gate, down = params.pop(2 * width).each_slice(width).to_a
+          else
+            gate, up, down = params.pop(3 * width).each_slice(width).to_a
+          end
           # An empty cache has no external buffers to mutate. Trace the
           # ordinary cache allocation and attention, returning the resulting
           # state as outputs alongside the hidden state.
