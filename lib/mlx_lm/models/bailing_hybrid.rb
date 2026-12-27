@@ -63,8 +63,8 @@ module MlxLm
         batch, heads, length, keys = q.shape
         values = v.shape[-1]
         dtype = q.dtype
-        h ||= mx.zeros([batch, heads, keys, values], mx.float32)
         if length == 1
+          h ||= mx.zeros([batch, heads, keys, values], mx.float32)
           decay = mx.exp(g).reshape(1, heads, 1, 1).astype(h.dtype)
           state = h * decay + mx.matmul(k.swapaxes(-1, -2), v)
           output = mx.matmul(q * scale, state).astype(dtype)
@@ -77,6 +77,21 @@ module MlxLm
         # Center the exponent within each chunk to keep both factors finite
         # in float32. The lower triangle gives the within-chunk contribution.
         size = [chunk, length, 128].min
+        # An initial, unpadded chunk has no cross-chunk contribution.
+        # Scale q and k around the midpoint just like the grouped path.
+        if h.nil? && !mask && size == length
+          center = 0.5 * length
+          positions = mx.arange(1, length + 1, 1, mx.float32) - center
+          slopes = g.reshape(1, heads, 1, 1)
+          exponent = slopes * positions.reshape(1, 1, length, 1)
+          q = q * (mx.exp(exponent) * scale)
+          kt = (k * mx.exp(-exponent)).swapaxes(-1, -2)
+          v = v.astype(mx.float32)
+          out = mx.matmul(mx.tril(mx.matmul(q, kt)), v)
+          return [out.astype(dtype), mx.matmul(kt, v) * mx.exp(slopes * center)]
+        end
+
+        h ||= mx.zeros([batch, heads, keys, values], mx.float32)
         count = (length + size - 1) / size
         pad = count * size - length
         valid = if mask
