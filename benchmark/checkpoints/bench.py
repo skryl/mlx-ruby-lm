@@ -21,6 +21,9 @@ p.add_argument("--warmups", type=int, default=2)
 p.add_argument("--decode", type=int, default=32)
 p.add_argument("--only", nargs="*")
 p.add_argument(
+    "--profile", action="store_true", help="record one extra per-token pass after timing"
+)
+p.add_argument(
     "--bundle", action="store_true", help="use this checkout through Bundler"
 )
 opt = p.parse_args()
@@ -66,6 +69,38 @@ def read(worker):
             return json.loads(line)
         except json.JSONDecodeError:
             print("Notice:", line[:170], file=sys.stderr)
+
+
+def profile(worker, expected):
+    worker.stdin.write(f"{-opt.decode}\n")
+    worker.stdin.flush()
+    data = read(worker)
+    assert data["ids"] == expected
+    # The prompt takes one prefill and one sampling forward. Each emitted
+    # token follows submission of the *next* forward. These are host-side
+    # intervals, including any wait for the previous token, not device times.
+    prefill, initial, *decode = data["forwards"]
+    assert len(decode) == len(data["emissions"]) == len(expected)
+    rows = []
+    for (start, end), (ts, active, cache, collections) in zip(decode, data["emissions"]):
+        assert start <= end <= ts
+        rows.append(
+            dict(
+                emitted_ns=ts,
+                model_ns=end - start,
+                sample_submit_wait_ns=ts - end,
+                active_bytes=active,
+                cache_bytes=cache,
+                cumulative_collections=collections,
+            )
+        )
+    return dict(
+        prefill_model_ns=prefill[1] - prefill[0],
+        prefill_to_first_step_ns=initial[0] - prefill[1],
+        first_step_model_ns=initial[1] - initial[0],
+        first_step_to_lookahead_ns=decode[0][0] - initial[1],
+        tokens=rows,
+    )
 
 
 @contextlib.contextmanager
@@ -165,6 +200,11 @@ for name, spec in models.items():
         print(
             name, "match", section["identical_tokens"], section["medians"], flush=True
         )
+        if opt.profile:
+            section["profile"] = {
+                lang: profile(worker, section["samples"][0]["ids"])
+                for lang, worker in workers.items()
+            }
     opt.output.write_text(json.dumps(out, indent=2) + "\n")
 out["completed_utc"] = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
 opt.output.write_text(json.dumps(out, indent=2) + "\n")

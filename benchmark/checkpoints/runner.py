@@ -11,7 +11,7 @@ path, name, device = sys.argv[1:]
 target = mx.gpu if device == "gpu" else mx.cpu
 mx.set_default_device(target)
 assert mx.default_device() == target and (device != "gpu" or mx.metal.is_available())
-from time import perf_counter
+from time import perf_counter, perf_counter_ns
 
 from mlx_lm import __version__, load
 from mlx_lm.generate import generate_step
@@ -42,10 +42,44 @@ print(
     ),
     flush=True,
 )
+
+def profile(steps):
+    from mlx_lm.models.cache import make_prompt_cache
+
+    cache = make_prompt_cache(model)
+    forwards, emissions, ids = [], [], []
+    start = perf_counter_ns()
+
+    def measured(*args, **kwargs):
+        entered = perf_counter_ns() - start
+        result = model(*args, **kwargs)
+        forwards.append([entered, perf_counter_ns() - start])
+        return result
+
+    generation = generate_step(
+        prompt, measured, prompt_cache=cache, max_tokens=steps + 1, stream=stream
+    )
+    for token, _ in generation:
+        emissions.append(
+            [
+                perf_counter_ns() - start,
+                mx.get_active_memory(),
+                mx.get_cache_memory(),
+                sum(g["collections"] for g in gc.get_stats()),
+            ]
+        )
+        ids.append(token)
+    mx.synchronize(stream)
+    return dict(forwards=forwards, emissions=emissions, ids=ids)
+
+
 for line in sys.stdin:
     n = int(line)
     if not n:
         break
+    if n < 0:
+        print(json.dumps(profile(-n)), flush=True)
+        continue
     tokens = []
     first = None
     mx.reset_peak_memory()

@@ -171,6 +171,13 @@ request and read the counters after timing and synchronization. Neither
 worker forces collection between requests. Active memory can include
 results still held by the runtime from an earlier request.
 
+Add `--profile` to run each generator once more after timing and check its
+token IDs. Each row under `profile` records when a token was emitted,
+memory use and the cumulative collection count. Generation queues one
+token ahead, so `model_ns` measures the next forward call on the host.
+`sample_submit_wait_ns` covers sampling, submission and waiting for
+the current token. Both intervals can overlap device execution.
+
 The [performance workflow](../.github/workflows/performance.yml) runs the
 architecture comparison on Linux CPU and macOS Metal. It also runs the
 three checkpoints on Metal. The `cpu_checkpoints` option includes the

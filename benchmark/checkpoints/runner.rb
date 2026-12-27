@@ -21,9 +21,37 @@ puts JSON.generate(
   ready: true, lang: "Ruby", language_version: RUBY_VERSION, mlx: MLX::VERSION,
   mlx_lm: MlxLm::VERSION, device: mx.device_info(target).fetch("device_name")
 )
+
+# Only the optional post-benchmark pass wraps the model. Keep the regular
+# sampler, prompt cache and asynchronous generation pipeline intact.
+def profile(model, prompt, steps)
+  mx = MLX::Core
+  cache = MlxLm::Cache.make_prompt_cache(model)
+  forwards, emissions, ids = [], [], []
+  start = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+  clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) - start }
+  measured = lambda do |*args, **kwargs|
+    entered = clock.call
+    result = model.call(*args, **kwargs)
+    forwards << [entered, clock.call]
+    result
+  end
+  generation = MlxLm::Generate.generate_step(prompt, measured, prompt_cache: cache, max_tokens: steps + 1)
+  generation.each do |id, _|
+    emissions << [clock.call, mx.get_active_memory, mx.get_cache_memory, GC.stat(:count)]
+    ids << id
+  end
+  mx.synchronize
+  {forwards: forwards, emissions: emissions, ids: ids}
+end
+
 STDIN.each_line do |line|
   n = Integer(line)
   break if n.zero?
+  if n.negative?
+    puts JSON.generate(profile(model, prompt, -n))
+    next
+  end
   tokens = []
   mx.reset_peak_memory
   active = mx.get_active_memory
