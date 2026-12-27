@@ -181,6 +181,11 @@ module MlxLm
           return [q, k, v] unless output
 
           out = Models.scaled_dot_product_attention(q, k, v, scale: @scale, mask: @mask)
+          output_projection(out, batch, length, output)
+        end
+
+        def output_projection(out, batch, length, output)
+          mx = MLX::Core
           out = mx.transpose(out, HEAD_AXES) unless length == 1
           linear(mx.reshape(out, [batch, length, @heads * @head_dim]), *output)
         end

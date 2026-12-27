@@ -82,6 +82,62 @@ class DenseDecoderFastPathTest < Minitest::Test
     expected = MX.grad(->(input) { reference_block(layer, input, "causal").sum }).call(x)
     actual = MX.grad(->(input) { layer.call(input, mask: "causal").sum }).call(x)
     assert_same_tensor expected, actual
+
+    [layer.self_attn.q_proj, layer.mlp.up_proj].each do |projection|
+      original = projection.weight
+      gradients = [-> { reference_block(layer, x, "causal") }, -> { layer.call(x, mask: "causal") }].map do |forward|
+        MX.grad(lambda do |weight|
+          projection.weight = weight
+          forward.call.sum
+        end).call(original)
+      ensure
+        projection.weight = original
+      end
+      assert_same_tensor(*gradients)
+    end
+  end
+
+  def test_decoder_block_cache_updates_across_prompt_restore_trim_and_decode
+    [Llama, Qwen3].each do |family|
+      [false, true].each do |quantized|
+        dtype = quantized ? MX.bfloat16 : MX.float32
+        layer = build_layer(family, quantized: quantized, dtype: dtype)
+        caches = [MlxLm::KVCache.new, MlxLm::KVCache.new]
+        [5, 1, 1, 3, 1].each_with_index do |length, step|
+          x = hidden(1, length).astype(dtype)
+          mask = Models.create_attention_mask(x, caches.last)
+          expected = reference_block(layer, x, mask, caches.first)
+          assert_same_tensor expected, layer.call(x, mask: mask, cache: caches.last)
+          assert_equal caches.first.offset, caches.last.offset
+          caches.first.keys_and_values.zip(caches.last.keys_and_values) { |a, b| assert_same_tensor a, b }
+          if step == 1
+            caches.map! { |old| MlxLm::KVCache.new.tap { |fresh| fresh.state = old.state } }
+          elsif step == 2
+            caches.each { |cache| cache.trim(2) }
+            layer.mlp.down_proj = build_layer(family, quantized: quantized, dtype: dtype).mlp.down_proj
+          end
+        end
+      end
+    end
+  end
+
+  def test_decoder_block_preserves_custom_cache_updates
+    layer = build_layer(Qwen3)
+    x = hidden(1, 3)
+    calls = []
+    caches = Array.new(2) do
+      MlxLm::KVCache.new.tap do |cache|
+        cache.define_singleton_method(:update_and_fetch) do |k, v|
+          calls << offset
+          super(k, v + 0.25)
+        end
+      end
+    end
+    2.times do
+      expected = reference_block(layer, x, "causal", caches.first)
+      assert_same_tensor expected, layer.call(x, mask: "causal", cache: caches.last)
+    end
+    assert_equal [0, 0, 3, 3], calls
   end
 
   def test_rotary_frequency_replacement_and_batch_offsets
