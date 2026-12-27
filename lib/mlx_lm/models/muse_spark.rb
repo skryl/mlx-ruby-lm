@@ -699,7 +699,7 @@ module MlxLm
           out = Models.gather_last_axis(out, @sharding_group) if @sharding_group
           out = out.astype(mx.float32) * args.text.output_multiplier
           cap = args.text.final_logit_softcapping
-          mx.tanh(out / cap) * cap
+          Activations.softcap(out, cap)
         end
 
         def sanitize(weights)

@@ -9,6 +9,19 @@ class GatedDeltaActivationsParityTest < Minitest::Test
     @mx = MLX::Core
   end
 
+  def test_softcap_uses_live_scores_limits_and_gradients
+    activations = MlxLm::Models::Activations
+    [[2, [1, 3, 7]], [5.0, [2, 4, 3, 5]], [2, [2, 1, 11]], [@mx.array(1.5), [2, 6]]].each do |cap, shape|
+      x = @mx.random_uniform(shape, -8.0, 8.0, @mx.float32)
+      tanh = @mx.tanh(x / cap)
+      actual = activations.softcap(x, cap)
+      assert_equal shape, actual.shape
+      assert_operator (actual - tanh * cap).abs.max.item, :<, 1e-5
+      grad = @mx.grad(->(z) { activations.softcap(z, cap).sum }).call(x)
+      assert_operator (grad - (1.0 - tanh.square)).abs.max.item, :<, 1e-5
+    end
+  end
+
   def test_xielu_uses_live_parameters_for_different_lengths_and_gradients
     layer = MlxLm::Models::Activations::XieLU.new
     @mx.eval(layer.call(@mx.ones([1, 1, 4])))

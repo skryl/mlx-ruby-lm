@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "activations"
 require_relative "cache"
 require_relative "shared/recurrent"
 
@@ -327,7 +328,6 @@ module MlxLm
         end
 
         def call(tokens, cache: nil)
-          mx = MLX::Core
           logits = model.call(tokens, cache: cache)
           logits = if @tie_word_embeddings || lm_head.nil?
             model.embed_tokens.as_linear(logits)
@@ -336,7 +336,7 @@ module MlxLm
           end
 
           c = args.logits_soft_cap
-          logits = mx.tanh(logits / c) * c if c && c != 0
+          logits = Activations.softcap(logits, c) if c && c != 0
           logits
         end
 

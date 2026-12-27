@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "activations"
 require_relative "base"
 require_relative "rope_utils"
 require_relative "switch_layers"
@@ -303,7 +304,7 @@ module MlxLm
           h = model.call(inputs, **options)
           out = @args.tie_word_embeddings ? model.embed_tokens.as_linear(h) : lm_head.call(h)
           cap = @args.final_logit_softcapping
-          cap ? MLX::Core.tanh(out / cap) * cap : out
+          cap ? Activations.softcap(out, cap) : out
         end
 
         def sanitize(weights)

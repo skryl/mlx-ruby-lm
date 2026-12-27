@@ -1,3 +1,5 @@
+require_relative "activations"
+
 module MlxLm
   module Models
     module Nanochat
@@ -8,8 +10,7 @@ module MlxLm
       end
 
       def softcap(logits, cap: 15.0)
-        mx = MLX::Core
-        mx.multiply(cap, mx.tanh(mx.divide(logits, cap)))
+        Activations.softcap(logits, cap)
       end
 
       class ModelArgs < BaseModelArgs

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "activations"
 require_relative "shared/decoder"
 
 module MlxLm
@@ -258,7 +259,6 @@ module MlxLm
         end
 
         def call(inputs, cache: nil, input_embeddings: nil)
-          mx = MLX::Core
           h = input_embeddings || embed_tokens.call(inputs) * Math.sqrt(@dim)
           per_layer = project_per_layer_inputs(h, get_per_layer_inputs(inputs))
           masks = @owners.uniq.to_h do |type|
@@ -279,7 +279,7 @@ module MlxLm
           h = match_magnitudes(h[0], others).mean(0)
           out = embed_tokens.as_linear(norm.call(h))
           cap = @config.final_logit_softcapping
-          cap ? mx.tanh(out / cap) * cap : out
+          cap ? Activations.softcap(out, cap) : out
         end
 
         def get_per_layer_inputs(ids)

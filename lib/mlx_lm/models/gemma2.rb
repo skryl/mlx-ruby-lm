@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "activations"
 require_relative "shared/softcapped_attention"
 
 module MlxLm
@@ -155,13 +156,8 @@ module MlxLm
         end
 
         def call(inputs, cache: nil)
-          mx = MLX::Core
           out = model.call(inputs, cache: cache)
-          # Tied embeddings
-          out = model.embed_tokens.as_linear(out)
-          # Final logit softcapping
-          out = mx.tanh(out / @final_logit_softcapping) * @final_logit_softcapping
-          out
+          Activations.softcap(model.embed_tokens.as_linear(out), @final_logit_softcapping)
         end
 
         def sanitize(weights)

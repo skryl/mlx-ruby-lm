@@ -27,6 +27,22 @@ module MlxLm
         swiglu(gate.astype(mx.float32), x.astype(mx.float32)).astype(h.dtype)
       end
 
+      def softcap(logits, cap)
+        if cap.is_a?(Numeric) && (generation = Shared::GPUTraceCache.key(logits))
+          graph = TRACES.fetch(generation, [:softcap, cap]) { softcap_graph(cap) }
+          return graph.call(logits)
+        end
+
+        MLX::Core.tanh(logits / cap) * cap
+      end
+
+      # Capture only the numeric limit. The same trace accepts changing
+      # batches, prompt lengths, attention scores and vocabulary sizes.
+      def softcap_graph(cap)
+        MLX::Core.native_compile(->(logits) { MLX::Core.tanh(logits / cap) * cap }, nil, nil, true)
+      end
+      private_class_method :softcap_graph
+
       def swiglu_oai(gate, x, alpha: 1.702, limit: 7.0)
         mx = MLX::Core
         gate = mx.minimum(gate, limit)

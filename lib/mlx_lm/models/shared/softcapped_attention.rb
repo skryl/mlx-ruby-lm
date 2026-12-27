@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "../activations"
 require_relative "../base"
 
 module MlxLm
@@ -21,7 +22,7 @@ module MlxLm
         q = q.reshape(batch, kv_heads, rows, dim) if heads != kv_heads
         scores = mx.matmul(q, k.swapaxes(-1, -2))
         scores = scores.reshape(batch, heads, length, total) if heads != kv_heads
-        scores = mx.tanh(scores / cap) * cap
+        scores = Activations.softcap(scores, cap)
         if mask
           mask = Models.create_causal_mask(length, offset: total - length) if mask.is_a?(String)
           scores = mask.dtype == mx.bool_ ? mx.where(mask, scores, mx.finfo(scores.dtype).min) : scores + mask
